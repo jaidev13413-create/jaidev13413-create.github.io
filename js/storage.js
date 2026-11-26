@@ -70,23 +70,18 @@ class BahiKhataStorage {
   async _syncWithBackendOrClearIfEmpty() {
     try {
       const res = await fetch("/api/customers").then((r) => r.json());
-      if (res && Array.isArray(res.customers)) {
-        if (res.customers.length === 0) {
-          // Backend has 0 customers (was cleared). Wipe stale demo data from IndexedDB immediately!
-          await this.clear("customers");
-          await this.clear("transactions");
-          await this.clear("interest_settings");
-          await this.clear("reminders");
-          await this.put("meta", { key: "initialized", value: true });
-          return;
-        } else {
-          // Backend has customers: sync into IndexedDB
-          await this.clear("customers");
-          for (const c of res.customers) {
+      if (res && Array.isArray(res.customers) && res.customers.length > 0) {
+        // Backend has customers: merge any we don't have locally.
+        // NEVER wipe local stores — IndexedDB is the source of truth offline.
+        const existing = await this.getAll("customers");
+        const existingIds = new Set(existing.map((c) => c.id));
+        for (const c of res.customers) {
+          if (!existingIds.has(c.id)) {
             await this.put("customers", c);
           }
         }
       }
+      // Backend empty → do nothing. Local data must survive (offline-first).
     } catch (err) {
       console.log("Offline mode or sync notice:", err);
     }
@@ -346,6 +341,27 @@ class BahiKhataStorage {
     await this.put("interest_settings", setting);
 
     return { success: true, customer_id: custId };
+  }
+
+  async updateInterestSettings(customer_id, { is_enabled, monthly_rate_pct, compounding_mode }) {
+    const all = await this.getAll("interest_settings");
+    let setting = all.find((s) => s.customer_id === customer_id);
+
+    if (!setting) {
+      setting = {
+        id: `is-${Date.now()}`,
+        customer_id,
+        calculation_basis: "30_DAYS_MONTH",
+        grace_period_days: 0
+      };
+    }
+
+    setting.is_enabled = !!is_enabled;
+    setting.monthly_rate_pct = parseFloat(monthly_rate_pct) || 0;
+    setting.compounding_mode = compounding_mode || "NONE";
+
+    await this.put("interest_settings", setting);
+    return { success: true };
   }
 }
 

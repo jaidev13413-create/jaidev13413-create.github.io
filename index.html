@@ -6,16 +6,16 @@
   <title>मेरी उधार-बाकी डायरी | जयदेव सिंह</title>
 
   <!-- PWA Meta Tags -->
-  <link rel="manifest" href="/manifest.json?v=10">
+  <link rel="manifest" href="/manifest.json?v=11">
   <meta name="theme-color" content="#2a0808">
-  <link rel="icon" type="image/png" href="/icons/favicon.png?v=10">
-  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png?v=10">
+  <link rel="icon" type="image/png" href="/icons/favicon.png?v=11">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png?v=11">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="उधार डायरी">
 
   <!-- Stylesheets -->
-  <link rel="stylesheet" href="/css/style.css?v=10">
+  <link rel="stylesheet" href="/css/style.css?v=11">
 
   <style>
     /* Attractive first-paint splash (visible before React mounts) */
@@ -105,23 +105,23 @@
   </div>
 
   <!-- Offline Standalone React 18 Libraries (No Internet or CDN Required) -->
-  <script src="/js/libs/react.min.js?v=10"></script>
-  <script src="/js/libs/react-dom.min.js?v=10"></script>
-  <script src="/js/libs/babel.min.js?v=10"></script>
+  <script src="/js/libs/react.min.js?v=11"></script>
+  <script src="/js/libs/react-dom.min.js?v=11"></script>
+  <script src="/js/libs/babel.min.js?v=11"></script>
 
   <!-- Business Logic Engines -->
-  <script src="/js/interest.js?v=10"></script>
-  <script src="/js/whatsapp.js?v=10"></script>
-  <script src="/js/storage.js?v=10"></script>
+  <script src="/js/interest.js?v=11"></script>
+  <script src="/js/whatsapp.js?v=11"></script>
+  <script src="/js/storage.js?v=11"></script>
 
   <!-- React 18 Application Script -->
-  <script type="text/babel" src="/js/react-app.jsx?v=10"></script>
+  <script type="text/babel" src="/js/react-app.jsx?v=11"></script>
 
   <!-- Service Worker Registration for PWA Offline Functionality -->
   <script>
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
-        navigator.serviceWorker.register('/sw.js?v=10')
+        navigator.serviceWorker.register('/sw.js?v=11')
           .then(reg => {
             console.log('React 18 PWA ServiceWorker Registered:', reg.scope);
             reg.update();

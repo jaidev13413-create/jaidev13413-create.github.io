@@ -84,7 +84,20 @@ function App() {
   const [lang, setLang] = useState("HI");
   const [isLocked, setIsLocked] = useState(false);
   const [pinBuffer, setPinBuffer] = useState("");
-  const [validPin, setValidPin] = useState("1234");
+  const [validPin, setValidPin] = useState(() => {
+    try {
+      return localStorage.getItem("mubd_pin") || "1234";
+    } catch (e) {
+      return "1234";
+    }
+  });
+
+  function changeValidPin(newPin) {
+    setValidPin(newPin);
+    try {
+      localStorage.setItem("mubd_pin", newPin);
+    } catch (e) { /* ignore */ }
+  }
 
   const [profile, setProfile] = useState({
     owner_name: "जयदेव सिंह",
@@ -101,6 +114,7 @@ function App() {
   const [selectedCustomer, setSelectedCustomer] = useState(null);
   const [showLedgerModal, setShowLedgerModal] = useState(false);
   const [showAddCustomerModal, setShowAddCustomerModal] = useState(false);
+  const [showInterestModal, setShowInterestModal] = useState(false);
   const [showAddTxModal, setShowAddTxModal] = useState(false);
   const [activeTxType, setActiveTxType] = useState("CREDIT_GIVEN"); // or PAYMENT_RECEIVED
   const [showSettlementModal, setShowSettlementModal] = useState(false);
@@ -597,7 +611,21 @@ function App() {
           }}
           onSettle={() => setShowSettlementModal(true)}
           onWhatsApp={() => setShowWhatsAppModal(true)}
+          onEditInterest={() => setShowInterestModal(true)}
           onDelete={() => promptDelete(selectedCustomer)}
+        />
+      )}
+
+      {showInterestModal && selectedCustomer && (
+        <InterestEditModal
+          customer={selectedCustomer}
+          onClose={() => setShowInterestModal(false)}
+          onSaved={async () => {
+            setShowInterestModal(false);
+            const details = await Storage.getCustomerFullDetails(selectedCustomer.id);
+            setSelectedCustomer(details);
+            await refreshDashboard();
+          }}
         />
       )}
 
@@ -644,7 +672,7 @@ function App() {
             setProfile(newProf);
             refreshProfile();
           }}
-          onPinChange={(newPin) => setValidPin(newPin)}
+          onPinChange={(newPin) => changeValidPin(newPin)}
           onClearData={async () => {
             await refreshDashboard();
           }}
@@ -654,6 +682,7 @@ function App() {
       {showDeleteModal && customerToDelete && (
         <DeleteConfirmModal
           customer={customerToDelete}
+          validPin={validPin}
           onClose={() => setShowDeleteModal(false)}
           onConfirm={confirmDeleteCustomer}
         />
@@ -673,6 +702,33 @@ function AddCustomerModal({ onClose, onSuccess }) {
   const [interestEnabled, setInterestEnabled] = useState(false);
   const [rate, setRate] = useState("2.0");
   const [compoundMode, setCompoundMode] = useState("NONE");
+
+  // Contact Picker API — supported in Chrome/Android (incl. installed PWA/TWA)
+  const supportsContactPicker =
+    typeof navigator !== "undefined" &&
+    "contacts" in navigator &&
+    typeof navigator.contacts?.select === "function";
+
+  async function handlePickContact() {
+    if (!supportsContactPicker) {
+      alert("⚠️ इस ब्राउज़र/डिवाइस में कॉन्टैक्ट चुनने की सुविधा नहीं है।\nकृपया नाम और मोबाइल नंबर खुद से टाइप करें।");
+      return;
+    }
+    try {
+      const picked = await navigator.contacts.select(["name", "tel"], { multiple: false });
+      if (picked && picked.length > 0) {
+        const c = picked[0];
+        if (c.name && c.name[0]) setName(String(c.name[0]));
+        if (c.tel && c.tel[0]) {
+          const digits = String(c.tel[0]).replace(/\D/g, "");
+          // Keep last 10 digits (Indian mobile) so wa.me link works
+          setPhone(digits.length > 10 ? digits.slice(-10) : digits);
+        }
+      }
+    } catch (err) {
+      // User cancelled the picker — ignore silently
+    }
+  }
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -704,6 +760,19 @@ function AddCustomerModal({ onClose, onSuccess }) {
         </div>
         <form onSubmit={handleSubmit}>
           <div className="modal-body">
+            <button
+              type="button"
+              className="btn-contact-pick"
+              onClick={handlePickContact}
+            >
+              📱 कॉन्टेक्ट लिस्ट से नाम व नंबर चुनें
+            </button>
+            {!supportsContactPicker && (
+              <div style={{ fontSize: "11.5px", color: "var(--text-muted)", margin: "-8px 0 14px", textAlign: "center" }}>
+                (इस ब्राउज़र में ऑटो-पिक उपलब्ध नहीं — नीचे खुद से भरें)
+              </div>
+            )}
+
             <div className="form-group">
               <label className="form-label">उधार लेने वाले का नाम *</label>
               <input
@@ -940,7 +1009,7 @@ function AddTxModal({ customer, initialType, onClose, onSuccess }) {
 // ==============================================================================
 // MODAL: CUSTOMER LEDGER (उधार-वापसी खाता विवरण)
 // ==============================================================================
-function LedgerModal({ customer, onClose, onRefresh, onAddTx, onSettle, onWhatsApp, onDelete }) {
+function LedgerModal({ customer, onClose, onRefresh, onAddTx, onSettle, onWhatsApp, onEditInterest, onDelete }) {
   const isEnabled = customer.interest_settings && customer.interest_settings.is_enabled;
   const compLabel = isEnabled
     ? customer.interest_settings.compounding_mode === "6_MONTHS"
@@ -969,7 +1038,7 @@ function LedgerModal({ customer, onClose, onRefresh, onAddTx, onSettle, onWhatsA
                 📞 {customer.phone}
               </div>
             </div>
-            <div>
+            <div style={{ display: "flex", flexDirection: "column", gap: "6px", alignItems: "flex-end" }}>
               {isEnabled ? (
                 <span className="badge badge-purple">
                   🌾 ₹{customer.interest_settings.monthly_rate_pct} सैकड़ा/माह ({compLabel})
@@ -977,6 +1046,14 @@ function LedgerModal({ customer, onClose, onRefresh, onAddTx, onSettle, onWhatsA
               ) : (
                 <span className="badge badge-neutral">🌾 0% बिना ब्याज</span>
               )}
+              <button
+                type="button"
+                className="btn-sm-view"
+                style={{ padding: "4px 10px", fontSize: "12px", background: "#fff7ed", color: "#9a3412", borderColor: "#fdba74" }}
+                onClick={onEditInterest}
+              >
+                ✏️ ब्याज दर बदलें
+              </button>
             </div>
           </div>
 
@@ -1608,8 +1685,125 @@ function SettingsModal({ profile, validPin, onClose, onSaveProfile, onPinChange,
 // ==============================================================================
 // MODAL: DELETE CONFIRMATION
 // ==============================================================================
-function DeleteConfirmModal({ customer, onClose, onConfirm }) {
+// ==============================================================================
+// MODAL: EDIT INTEREST SETTINGS (manual rate per customer)
+// ==============================================================================
+function InterestEditModal({ customer, onClose, onSaved }) {
+  const existing = customer.interest_settings || {};
+  const [enabled, setEnabled] = useState(!!existing.is_enabled);
+  const [rate, setRate] = useState(String(existing.monthly_rate_pct ?? "2.0"));
+  const [compoundMode, setCompoundMode] = useState(existing.compounding_mode || "NONE");
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    const rateVal = parseFloat(rate);
+    if (enabled && (!rateVal || rateVal <= 0)) {
+      alert("⚠️ ब्याज चालू करने के लिए सही दर भरें (0 से ज़्यादा)!");
+      return;
+    }
+
+    await Storage.updateInterestSettings(customer.id, {
+      is_enabled: enabled,
+      monthly_rate_pct: enabled ? rateVal : 0,
+      compounding_mode: enabled ? compoundMode : "NONE"
+    });
+
+    await fetch("/api/interest/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: customer.id,
+        is_enabled: enabled,
+        monthly_rate_pct: rateVal || 0,
+        compounding_mode: compoundMode
+      })
+    }).catch(() => {});
+
+    alert("✅ ब्याज दर सुरक्षित कर दी गई!");
+    onSaved();
+  }
+
+  return (
+    <div className="modal-backdrop open" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal-sheet" style={{ maxWidth: "450px" }}>
+        <div className="modal-header">
+          <div className="modal-title">🌾 ब्याज दर सेट करें</div>
+          <button className="btn-close-modal" onClick={onClose}>✕</button>
+        </div>
+        <form onSubmit={handleSubmit}>
+          <div className="modal-body">
+            <div style={{ fontSize: "13px", color: "var(--text-muted)", marginBottom: "14px" }}>
+              खाता: <strong style={{ color: "var(--primary)" }}>{customer.name}</strong>
+            </div>
+
+            <div style={{ background: "#fff7ed", border: "1.5px dashed #fdba74", padding: "12px", borderRadius: "8px", marginBottom: "16px" }}>
+              <label style={{ display: "flex", alignItems: "center", gap: "8px", fontWeight: 700, cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  style={{ width: "18px", height: "18px" }}
+                  checked={enabled}
+                  onChange={(e) => setEnabled(e.target.checked)}
+                />
+                <span>इस खाते पर ब्याज लागू करें</span>
+              </label>
+
+              {enabled && (
+                <div style={{ marginTop: "10px" }}>
+                  <div className="form-group" style={{ marginBottom: "8px" }}>
+                    <label className="form-label">मासिक दर (₹ सैकड़ा प्रति माह)</label>
+                    <input
+                      type="number"
+                      step="0.25"
+                      min="0"
+                      className="form-input"
+                      value={rate}
+                      onChange={(e) => setRate(e.target.value)}
+                      placeholder="जैसे: 2.0 = ₹2 सैकड़ा (2% प्रतिमाह)"
+                    />
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label">खाता पलटी / चक्रवृद्धि चक्र</label>
+                    <select
+                      className="form-select"
+                      value={compoundMode}
+                      onChange={(e) => setCompoundMode(e.target.value)}
+                    >
+                      <option value="NONE">साधारण ब्याज (Simple Interest)</option>
+                      <option value="6_MONTHS">छमाही खाता पलटी (6 Months Compound)</option>
+                      <option value="12_MONTHS">सालाना खाता पलटी (Annual Compound)</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div style={{ display: "flex", gap: "10px" }}>
+              <button type="button" className="btn-sm-view" style={{ flex: 1, padding: "12px", background: "#f6f2f1" }} onClick={onClose}>
+                रद्द करें
+              </button>
+              <button type="submit" className="btn-primary-action" style={{ flex: 1, padding: "12px" }}>
+                💾 सुरक्षित करें
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function DeleteConfirmModal({ customer, onClose, onConfirm, validPin }) {
   const hasBalance = Math.abs(customer.current_balance) > 0.01;
+  const [pinInput, setPinInput] = useState("");
+  const [pinError, setPinError] = useState("");
+
+  function handleConfirm() {
+    if (pinInput !== validPin) {
+      setPinError("❌ गलत पिन! हटाने के लिए सही सुरक्षा पिन डालें।");
+      return;
+    }
+    onConfirm();
+  }
 
   return (
     <div className="modal-backdrop open" onClick={(e) => e.target === e.currentTarget && onClose()}>
@@ -1628,9 +1822,31 @@ function DeleteConfirmModal({ customer, onClose, onConfirm }) {
               चेतावनी: इस खाते पर अभी <strong>{RuralInterestEngine.formatINR(customer.current_balance)}</strong> बकाया है!
             </div>
           )}
-          <p style={{ fontSize: "13px", color: "var(--text-muted)", marginBottom: "20px" }}>
+          <p style={{ fontSize: "13px", color: "var(--text-muted)", marginBottom: "16px" }}>
             हटाने के बाद इस खाते के सभी लेन-देन और ब्याज इतिहास हमेशा के लिए मिट जाएंगे।
           </p>
+
+          <div className="form-group" style={{ marginBottom: "16px", textAlign: "left" }}>
+            <label className="form-label">🔒 सुरक्षा पिन डालें (हटाने के लिए)</label>
+            <input
+              type="password"
+              inputMode="numeric"
+              maxLength={4}
+              className="form-input"
+              style={{ textAlign: "center", letterSpacing: "10px", fontSize: "18px", fontWeight: 700 }}
+              placeholder="••••"
+              value={pinInput}
+              onChange={(e) => {
+                setPinInput(e.target.value.replace(/\D/g, ""));
+                setPinError("");
+              }}
+            />
+            {pinError && (
+              <div style={{ color: "#e11d48", fontSize: "12.5px", marginTop: "6px", fontWeight: 600 }}>
+                {pinError}
+              </div>
+            )}
+          </div>
 
           <div style={{ display: "flex", gap: "10px" }}>
             <button
@@ -1644,8 +1860,8 @@ function DeleteConfirmModal({ customer, onClose, onConfirm }) {
             <button
               type="button"
               className="btn-delete-cust"
-              style={{ flex: 1, padding: "12px", fontWeight: 700 }}
-              onClick={onConfirm}
+              style={{ flex: 1, padding: "12px", fontWeight: 700, opacity: pinInput.length === 4 ? 1 : 0.55 }}
+              onClick={handleConfirm}
             >
               हाँ, खाता हटाएं
             </button>

@@ -1356,6 +1356,35 @@ button {
   background: var(--grad-primary);
 }
 
+/* Contact picker button (Add Customer form) */
+.btn-contact-pick {
+  width: 100%;
+  padding: 12px;
+  margin-bottom: 6px;
+  border-radius: var(--radius-md);
+  border: 1.5px dashed var(--accent-gold, #d97706);
+  background: linear-gradient(135deg, #fffbeb, #fef3c7);
+  color: #92400e;
+  font-size: 14.5px;
+  font-weight: 800;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  transition: all 0.18s ease;
+}
+
+.btn-contact-pick:hover {
+  background: linear-gradient(135deg, #fef3c7, #fde68a);
+  transform: translateY(-1px);
+  box-shadow: 0 8px 18px -12px rgba(217, 119, 6, 0.7);
+}
+
+.btn-contact-pick:active {
+  transform: scale(0.99);
+}
+
 /* ==============================================================================
    LEDGER DETAILS
    ============================================================================== */

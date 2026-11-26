@@ -1,5 +1,5 @@
 // Service Worker for Digital Bahi-Khata PWA (Network-First)
-const CACHE_NAME = "bahi-khata-v10";
+const CACHE_NAME = "bahi-khata-v11";
 
 self.addEventListener("install", (event) => {
   self.skipWaiting();
