@@ -314,7 +314,7 @@ class BahiKhataStorage {
     return { success: true };
   }
 
-  async addCustomer({ name, phone, village, credit_limit, notes, interest_enabled, monthly_rate_pct, compounding_mode }) {
+  async addCustomer({ name, phone, village, credit_limit, notes, interest_enabled, monthly_rate_pct, compounding_mode, photo }) {
     const custId = `cust-${Date.now()}`;
     const customer = {
       id: custId,
@@ -324,6 +324,7 @@ class BahiKhataStorage {
       credit_limit: parseFloat(credit_limit) || 50000,
       current_balance: 0.0,
       notes: notes || "",
+      photo: photo || "",
       created_at: new Date().toISOString()
     };
 
@@ -361,6 +362,73 @@ class BahiKhataStorage {
     setting.compounding_mode = compounding_mode || "NONE";
 
     await this.put("interest_settings", setting);
+    return { success: true };
+  }
+
+  // ------------------------------------------------------------------
+  // Profile / Customer photos (offline-first, stored as data URLs)
+  // ------------------------------------------------------------------
+
+  /**
+   * Resizes an image File to a small JPEG data URL (keeps IndexedDB lean).
+   * @param {File} file
+   * @param {number} maxSize longest edge in px
+   * @param {number} quality JPEG quality 0–1
+   * @returns {Promise<string>} data URL
+   */
+  resizeImage(file, maxSize = 320, quality = 0.82) {
+    return new Promise((resolve, reject) => {
+      if (!file || !file.type || !file.type.startsWith("image/")) {
+        reject(new Error("Not an image file"));
+        return;
+      }
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("File read failed"));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error("Image decode failed"));
+        img.onload = () => {
+          let { width, height } = img;
+          const scale = Math.min(1, maxSize / Math.max(width, height));
+          width = Math.max(1, Math.round(width * scale));
+          height = Math.max(1, Math.round(height * scale));
+
+          const canvas = document.createElement("canvas");
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext("2d");
+          // White background so JPEG (no alpha) doesn't turn transparent areas black
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0, width, height);
+          resolve(canvas.toDataURL("image/jpeg", quality));
+        };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async saveOwnerPhoto(dataURL) {
+    await this.put("meta", { key: "owner_photo", value: dataURL });
+    return { success: true };
+  }
+
+  async getOwnerPhoto() {
+    const rec = await this.get("meta", "owner_photo");
+    return (rec && rec.value) || null;
+  }
+
+  async clearOwnerPhoto() {
+    await this.delete("meta", "owner_photo");
+    return { success: true };
+  }
+
+  async updateCustomerPhoto(customerId, dataURL) {
+    const customer = await this.get("customers", customerId);
+    if (!customer) return { success: false };
+    customer.photo = dataURL || "";
+    await this.put("customers", customer);
     return { success: true };
   }
 }

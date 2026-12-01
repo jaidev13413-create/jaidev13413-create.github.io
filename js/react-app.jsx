@@ -104,6 +104,7 @@ function App() {
     shop_name: "मेरी उधार-बाकी डायरी",
     upi_id: "user@upi"
   });
+  const [ownerPhoto, setOwnerPhoto] = useState(null);
 
   const [customers, setCustomers] = useState([]);
   const [totals, setTotals] = useState({ total_gave: 0, total_got: 0 });
@@ -142,6 +143,12 @@ function App() {
 
   async function refreshProfile() {
     try {
+      // Owner photo (offline-first, from IndexedDB)
+      try {
+        const photo = await Storage.getOwnerPhoto();
+        setOwnerPhoto(photo);
+      } catch (e) { /* ignore */ }
+
       let p = await Storage.getProfile();
       if (!p) {
         const res = await fetch("/api/settings/profile").then((r) => r.json()).catch(() => null);
@@ -338,7 +345,11 @@ function App() {
             >
               <div className="nav-profile-avatar-wrap">
                 <div className="nav-profile-avatar">
-                  {profile.owner_name ? profile.owner_name.substring(0, 1).toUpperCase() : "👤"}
+                  {ownerPhoto ? (
+                    <img src={ownerPhoto} alt="प्रोफाइल फ़ोटो" />
+                  ) : (
+                    profile.owner_name ? profile.owner_name.substring(0, 1).toUpperCase() : "👤"
+                  )}
                 </div>
                 <div className="nav-profile-gear-badge">⚙️</div>
               </div>
@@ -515,8 +526,12 @@ function App() {
             >
               <div className="customer-card-header">
                 <div className="cust-name-row">
-                  <div className="cust-avatar" style={getAvatarStyle(cust.name)}>
-                    {cust.name.substring(0, 1)}
+                  <div className="cust-avatar" style={cust.photo ? undefined : getAvatarStyle(cust.name)}>
+                    {cust.photo ? (
+                      <img src={cust.photo} alt={cust.name} />
+                    ) : (
+                      cust.name.substring(0, 1)
+                    )}
                   </div>
                   <div style={{ minWidth: 0 }}>
                     <div className="cust-name">{cust.name}</div>
@@ -612,6 +627,12 @@ function App() {
           onSettle={() => setShowSettlementModal(true)}
           onWhatsApp={() => setShowWhatsAppModal(true)}
           onEditInterest={() => setShowInterestModal(true)}
+          onPhotoChange={async (dataURL) => {
+            await Storage.updateCustomerPhoto(selectedCustomer.id, dataURL);
+            const details = await Storage.getCustomerFullDetails(selectedCustomer.id);
+            setSelectedCustomer(details);
+            await refreshDashboard();
+          }}
           onDelete={() => promptDelete(selectedCustomer)}
         />
       )}
@@ -667,6 +688,8 @@ function App() {
         <SettingsModal
           profile={profile}
           validPin={validPin}
+          ownerPhoto={ownerPhoto}
+          onPhotoChange={(dataURL) => setOwnerPhoto(dataURL)}
           onClose={() => setShowSettingsModal(false)}
           onSaveProfile={(newProf) => {
             setProfile(newProf);
@@ -702,6 +725,23 @@ function AddCustomerModal({ onClose, onSuccess }) {
   const [interestEnabled, setInterestEnabled] = useState(false);
   const [rate, setRate] = useState("2.0");
   const [compoundMode, setCompoundMode] = useState("NONE");
+  const [photo, setPhoto] = useState(null);
+  const [photoBusy, setPhotoBusy] = useState(false);
+
+  async function handlePhotoFile(e) {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    setPhotoBusy(true);
+    try {
+      const dataURL = await Storage.resizeImage(file, 320, 0.82);
+      setPhoto(dataURL);
+    } catch (err) {
+      alert("⚠️ फ़ोटो लोड नहीं हो सकी। कृपया कोई और फ़ोटो चुनें।");
+    } finally {
+      setPhotoBusy(false);
+    }
+  }
 
   // Contact Picker API — supported in Chrome/Android (incl. installed PWA/TWA)
   const supportsContactPicker =
@@ -744,7 +784,8 @@ function AddCustomerModal({ onClose, onSuccess }) {
       credit_limit: limit,
       interest_enabled: interestEnabled,
       monthly_rate_pct: rate,
-      compounding_mode: compoundMode
+      compounding_mode: compoundMode,
+      photo: photo || ""
     });
 
     onClose();
@@ -772,6 +813,26 @@ function AddCustomerModal({ onClose, onSuccess }) {
                 (इस ब्राउज़र में ऑटो-पिक उपलब्ध नहीं — नीचे खुद से भरें)
               </div>
             )}
+
+            {/* Optional customer photo */}
+            <div className="cust-photo-row">
+              <div className="cust-photo-frame">
+                {photo ? (
+                  <img src={photo} alt="ग्राहक फ़ोटो" />
+                ) : (
+                  <span>👤</span>
+                )}
+              </div>
+              <label className="btn-photo-pick" style={{ margin: 0 }}>
+                📷 {photo ? "फ़ोटो बदलें" : "फ़ोटो जोड़ें (वैकल्पिक)"}
+                <input type="file" accept="image/*" onChange={handlePhotoFile} className="file-input-hidden" disabled={photoBusy} />
+              </label>
+              {photo && (
+                <button type="button" className="btn-photo-remove" onClick={() => setPhoto(null)} disabled={photoBusy}>
+                  ✕
+                </button>
+              )}
+            </div>
 
             <div className="form-group">
               <label className="form-label">उधार लेने वाले का नाम *</label>
@@ -1009,7 +1070,7 @@ function AddTxModal({ customer, initialType, onClose, onSuccess }) {
 // ==============================================================================
 // MODAL: CUSTOMER LEDGER (उधार-वापसी खाता विवरण)
 // ==============================================================================
-function LedgerModal({ customer, onClose, onRefresh, onAddTx, onSettle, onWhatsApp, onEditInterest, onDelete }) {
+function LedgerModal({ customer, onClose, onRefresh, onAddTx, onSettle, onWhatsApp, onEditInterest, onPhotoChange, onDelete }) {
   const isEnabled = customer.interest_settings && customer.interest_settings.is_enabled;
   const compLabel = isEnabled
     ? customer.interest_settings.compounding_mode === "6_MONTHS"
@@ -1018,6 +1079,18 @@ function LedgerModal({ customer, onClose, onRefresh, onAddTx, onSettle, onWhatsA
       ? "सालाना खाता पलटी"
       : "साधारण ब्याज"
     : "";
+
+  async function handlePhotoFile(e) {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const dataURL = await Storage.resizeImage(file, 320, 0.82);
+      await onPhotoChange(dataURL);
+    } catch (err) {
+      alert("⚠️ फ़ोटो लोड नहीं हो सकी। कृपया कोई और फ़ोटो चुनें।");
+    }
+  }
 
   return (
     <div className="modal-backdrop open" onClick={(e) => e.target === e.currentTarget && onClose()}>
@@ -1029,13 +1102,24 @@ function LedgerModal({ customer, onClose, onRefresh, onAddTx, onSettle, onWhatsA
 
         <div className="ledger-view-header">
           <div className="ledger-customer-box">
-            <div>
-              <h2 style={{ fontSize: "18px", fontWeight: 800 }}>{customer.name}</h2>
-              <div style={{ fontSize: "12px", color: "var(--text-muted)" }}>
-                📍 {customer.village_address || "पता दर्ज नहीं"}
-              </div>
-              <div style={{ fontSize: "12px", color: "var(--primary)", fontWeight: 600 }}>
-                📞 {customer.phone}
+            <div style={{ display: "flex", gap: "12px", alignItems: "center", minWidth: 0 }}>
+              <label className="ledger-photo-frame" title="फ़ोटो बदलें">
+                {customer.photo ? (
+                  <img src={customer.photo} alt={customer.name} />
+                ) : (
+                  <span>{customer.name.substring(0, 1)}</span>
+                )}
+                <span className="ledger-photo-badge">📷</span>
+                <input type="file" accept="image/*" onChange={handlePhotoFile} className="file-input-hidden" />
+              </label>
+              <div style={{ minWidth: 0 }}>
+                <h2 style={{ fontSize: "18px", fontWeight: 800 }}>{customer.name}</h2>
+                <div style={{ fontSize: "12px", color: "var(--text-muted)" }}>
+                  📍 {customer.village_address || "पता दर्ज नहीं"}
+                </div>
+                <div style={{ fontSize: "12px", color: "var(--primary)", fontWeight: 600 }}>
+                  📞 {customer.phone}
+                </div>
               </div>
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: "6px", alignItems: "flex-end" }}>
@@ -1505,13 +1589,38 @@ function WhatsAppModal({ customer, onClose }) {
 // ==============================================================================
 // MODAL: SETTINGS & PROFILE
 // ==============================================================================
-function SettingsModal({ profile, validPin, onClose, onSaveProfile, onPinChange, onClearData }) {
+function SettingsModal({ profile, validPin, ownerPhoto, onPhotoChange, onClose, onSaveProfile, onPinChange, onClearData }) {
   const [ownerName, setOwnerName] = useState(profile.owner_name || "जयदेव सिंह");
   const [shopName, setShopName] = useState(profile.shop_name || "मेरी उधार-बाकी डायरी");
   const [upiId, setUpiId] = useState(profile.upi_id || "user@upi");
+  const [photoPreview, setPhotoPreview] = useState(ownerPhoto || null);
+  const [photoBusy, setPhotoBusy] = useState(false);
 
   const [oldPin, setOldPin] = useState("");
   const [newPin, setNewPin] = useState("");
+
+  async function handlePhotoFile(e) {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = ""; // allow re-picking same file
+    if (!file) return;
+    setPhotoBusy(true);
+    try {
+      const dataURL = await Storage.resizeImage(file, 320, 0.82);
+      await Storage.saveOwnerPhoto(dataURL);
+      setPhotoPreview(dataURL);
+      onPhotoChange(dataURL);
+    } catch (err) {
+      alert("⚠️ फ़ोटो लोड नहीं हो सकी। कृपया कोई और फ़ोटो चुनें।");
+    } finally {
+      setPhotoBusy(false);
+    }
+  }
+
+  async function handleRemovePhoto() {
+    await Storage.clearOwnerPhoto();
+    setPhotoPreview(null);
+    onPhotoChange(null);
+  }
 
   async function handleProfileSubmit(e) {
     e.preventDefault();
@@ -1580,6 +1689,29 @@ function SettingsModal({ profile, validPin, onClose, onSaveProfile, onPinChange,
         </div>
         <div className="modal-body">
           <form onSubmit={handleProfileSubmit}>
+            {/* Owner profile photo */}
+            <div className="owner-photo-section">
+              <div className="owner-photo-frame">
+                {photoPreview ? (
+                  <img src={photoPreview} alt="आपकी फ़ोटो" />
+                ) : (
+                  <span>{ownerName ? ownerName.substring(0, 1).toUpperCase() : "👤"}</span>
+                )}
+              </div>
+              <div className="owner-photo-actions">
+                <label className="btn-photo-pick" style={{ margin: 0 }}>
+                  📷 {photoPreview ? "फ़ोटो बदलें" : "फ़ोटो चुनें"}
+                  <input type="file" accept="image/*" onChange={handlePhotoFile} className="file-input-hidden" disabled={photoBusy} />
+                </label>
+                {photoPreview && (
+                  <button type="button" className="btn-photo-remove" onClick={handleRemovePhoto} disabled={photoBusy}>
+                    🗑️ हटाएं
+                  </button>
+                )}
+                <small>हेडर में आपकी फ़ोटो दिखेगी</small>
+              </div>
+            </div>
+
             <div className="form-group">
               <label className="form-label">आपका नाम (Owner Name)</label>
               <input
