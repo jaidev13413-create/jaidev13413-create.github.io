@@ -220,12 +220,24 @@ class BahiKhataStorage {
     const todayStr = new Date().toISOString().split("T")[0];
 
     if (settings.is_enabled && settings.monthly_rate_pct > 0) {
+      // Interest already posted (INTEREST_APPLIED) must not be counted again.
+      // Accrue only from the last interest-posting date onwards.
+      let lastInterestDate = null;
+      transactions.forEach((t) => {
+        if (t.type === "INTEREST_APPLIED" && (!lastInterestDate || t.transaction_date > lastInterestDate)) {
+          lastInterestDate = t.transaction_date;
+        }
+      });
+
       transactions.forEach((tx) => {
-        if (tx.type === "CREDIT_GIVEN" && tx.transaction_date < todayStr) {
+        if (tx.type !== "CREDIT_GIVEN") return;
+        const effectiveStart =
+          lastInterestDate && lastInterestDate > tx.transaction_date ? lastInterestDate : tx.transaction_date;
+        if (effectiveStart < todayStr) {
           const calc = RuralInterestEngine.calculateCompoundInterest(
             tx.total_amount,
             settings.monthly_rate_pct,
-            tx.transaction_date,
+            effectiveStart,
             todayStr,
             settings.compounding_mode,
             settings.calculation_basis || "30_DAYS_MONTH"
@@ -430,6 +442,175 @@ class BahiKhataStorage {
     customer.photo = dataURL || "";
     await this.put("customers", customer);
     return { success: true };
+  }
+
+  // ------------------------------------------------------------------
+  // Customer / Transaction editing (with balance recalculation)
+  // ------------------------------------------------------------------
+
+  async recalcCustomerBalance(customerId) {
+    const customer = await this.get("customers", customerId);
+    if (!customer) return 0;
+    const txs = (await this.getAll("transactions")).filter((t) => t.customer_id === customerId);
+    let balance = 0;
+    txs.forEach((t) => {
+      const amt = parseFloat(t.total_amount) || 0;
+      if (t.type === "CREDIT_GIVEN" || t.type === "INTEREST_APPLIED") balance += amt;
+      else if (t.type === "PAYMENT_RECEIVED" || t.type === "DISCOUNT_WAIVED") balance -= amt;
+    });
+    customer.current_balance = parseFloat(balance.toFixed(2));
+    customer.updated_at = new Date().toISOString();
+    await this.put("customers", customer);
+    return customer.current_balance;
+  }
+
+  async updateCustomer(customerId, { name, phone, village, credit_limit, photo }) {
+    const customer = await this.get("customers", customerId);
+    if (!customer) return { success: false };
+    customer.name = (name || "").trim();
+    customer.phone = (phone || "").trim();
+    customer.village_address = (village || "").trim();
+    customer.credit_limit = parseFloat(credit_limit) || 50000;
+    if (photo !== undefined) customer.photo = photo || "";
+    customer.updated_at = new Date().toISOString();
+    await this.put("customers", customer);
+    return { success: true };
+  }
+
+  async updateTransaction(txId, { type, amount, date, due_date, item_details, payment_mode }) {
+    const tx = await this.get("transactions", txId);
+    if (!tx) return { success: false };
+    const numAmount = parseFloat(amount) || 0;
+    tx.type = type || tx.type;
+    tx.principal_amount = numAmount;
+    tx.total_amount = numAmount;
+    tx.transaction_date = date || tx.transaction_date;
+    tx.due_date = due_date || null;
+    tx.item_details = item_details || "";
+    tx.payment_mode = payment_mode || tx.payment_mode || "CASH";
+    await this.put("transactions", tx);
+    const balance = await this.recalcCustomerBalance(tx.customer_id);
+    return { success: true, balance };
+  }
+
+  async deleteTransaction(txId) {
+    const tx = await this.get("transactions", txId);
+    if (!tx) return { success: false };
+    await this.delete("transactions", txId);
+    const balance = await this.recalcCustomerBalance(tx.customer_id);
+    return { success: true, balance };
+  }
+
+  // ------------------------------------------------------------------
+  // Monthly interest: post accrued interest for all interest accounts
+  // (once per month per customer — duplicate-safe)
+  // ------------------------------------------------------------------
+
+  async applyMonthlyInterest() {
+    const todayStr = new Date().toISOString().split("T")[0];
+    const monthKey = todayStr.slice(0, 7);
+    const monthNames = ["जनवरी", "फरवरी", "मार्च", "अप्रैल", "मई", "जून", "जुलाई", "अगस्त", "सितंबर", "अक्टूबर", "नवंबर", "दिसंबर"];
+    const [year, month] = monthKey.split("-").map(Number);
+    const monthLabel = `${monthNames[month - 1]} ${year}`;
+
+    const customers = await this.getCustomersWithSettings();
+    const applied = [];
+    const alreadyApplied = [];
+    let totalInterest = 0;
+    let seq = 0;
+
+    for (const cust of customers) {
+      if (!cust.interest_enabled || !(cust.monthly_rate_pct > 0)) continue;
+      if (!(cust.current_balance > 0)) continue;
+
+      const details = await this.getCustomerFullDetails(cust.id);
+      if (!details) continue;
+
+      const already = details.transactions.some(
+        (t) =>
+          t.type === "INTEREST_APPLIED" &&
+          (t.auto_month === monthKey ||
+            ((t.transaction_date || "").startsWith(monthKey) && (t.item_details || "").includes("मासिक ब्याज")))
+      );
+      if (already) {
+        alreadyApplied.push(cust.name);
+        continue;
+      }
+
+      const amount = parseFloat((details.live_accrued_interest || 0).toFixed(2));
+      if (!(amount > 0)) continue;
+
+      seq += 1;
+      const txRecord = {
+        id: `tx-${Date.now()}-${seq}`,
+        customer_id: cust.id,
+        type: "INTEREST_APPLIED",
+        principal_amount: amount,
+        interest_amount: amount,
+        total_amount: amount,
+        transaction_date: todayStr,
+        due_date: null,
+        bill_no: "",
+        item_details: `मासिक ब्याज जोड़ा (${monthLabel})`,
+        payment_mode: "ADJUSTMENT",
+        auto_month: monthKey
+      };
+      await this.put("transactions", txRecord);
+      await this.recalcCustomerBalance(cust.id);
+      applied.push({ customer_id: cust.id, name: cust.name, amount });
+      totalInterest += amount;
+    }
+
+    return {
+      success: true,
+      applied,
+      alreadyApplied,
+      totalInterest: parseFloat(totalInterest.toFixed(2)),
+      monthKey,
+      monthLabel
+    };
+  }
+
+  // ------------------------------------------------------------------
+  // Backup / Restore (full local data as one JSON file)
+  // ------------------------------------------------------------------
+
+  async exportAllData() {
+    return {
+      app: "MeriUdharBakiDiary",
+      version: 1,
+      exported_at: new Date().toISOString(),
+      customers: await this.getAll("customers"),
+      transactions: await this.getAll("transactions"),
+      interest_settings: await this.getAll("interest_settings"),
+      reminders: await this.getAll("reminders"),
+      meta: await this.getAll("meta")
+    };
+  }
+
+  async importAllData(data) {
+    if (!data || typeof data !== "object") return { success: false, error: "invalid" };
+    const stores = ["customers", "transactions", "interest_settings", "reminders", "meta"];
+    const isOurBackup = data.app === "MeriUdharBakiDiary" || stores.some((s) => Array.isArray(data[s]));
+    if (!isOurBackup) return { success: false, error: "invalid" };
+
+    const counts = {};
+    for (const store of stores) {
+      const rows = Array.isArray(data[store]) ? data[store] : [];
+      await this.clear(store);
+      for (const row of rows) {
+        if (row && typeof row === "object") await this.put(store, row);
+      }
+      counts[store] = rows.length;
+    }
+
+    // Keep balances consistent with restored transactions
+    const customers = await this.getAll("customers");
+    for (const c of customers) {
+      await this.recalcCustomerBalance(c.id);
+    }
+
+    return { success: true, counts };
   }
 }
 

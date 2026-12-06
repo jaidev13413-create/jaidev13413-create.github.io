@@ -1594,6 +1594,156 @@ button {
 }
 
 /* ==============================================================================
+   V13: QUICK ACTIONS, TX EDIT/DELETE, REGISTER, HISAB CARD, LARGE TEXT
+   ============================================================================== */
+
+/* Dashboard quick actions (monthly interest + register) */
+.quick-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.quick-action-btn {
+  flex: 1 1 170px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  font-size: 14.5px;
+  font-weight: 800;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  transition: all 0.18s ease;
+}
+
+.quick-action-btn.interest {
+  border: 1.5px solid #fdba74;
+  background: linear-gradient(135deg, #fff7ed, #ffedd5);
+  color: #9a3412;
+}
+
+.quick-action-btn.register {
+  border: 1.5px solid var(--accent-gold, #d97706);
+  background: linear-gradient(135deg, #fffbeb, #fef3c7);
+  color: #92400e;
+}
+
+.quick-action-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 10px 20px -14px rgba(127, 29, 29, 0.8);
+}
+
+.quick-action-btn:active {
+  transform: scale(0.99);
+}
+
+/* Large text mode (elders-friendly) */
+.app-container.large-text {
+  zoom: 1.18;
+}
+
+/* Transaction row edit/delete actions */
+.tx-row-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+  margin-top: 6px;
+}
+
+.tx-action-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  border: 1.5px solid #e7ddd9;
+  background: #ffffff;
+  font-size: 14px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.15s ease;
+}
+
+.tx-action-btn:hover {
+  background: #fff7ed;
+  border-color: #fdba74;
+}
+
+.tx-action-btn.danger:hover {
+  background: #fff1f2;
+  border-color: #fda4af;
+}
+
+.tx-action-btn:active {
+  transform: scale(0.95);
+}
+
+/* Monthly register */
+.register-stat {
+  background: #fff7ed;
+  border: 1.5px solid #fed7aa;
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.register-stat span {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-weight: 700;
+}
+
+.register-stat strong {
+  font-size: 16px;
+  color: var(--primary);
+}
+
+.register-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+
+.register-table th,
+.register-table td {
+  border: 1px solid #e7ddd9;
+  padding: 8px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.register-table th {
+  background: var(--primary);
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.register-table td small {
+  color: var(--text-muted);
+}
+
+.register-table tbody tr:nth-child(even) {
+  background: #fdf6f0;
+}
+
+/* Hisab card canvas preview */
+.hisab-card-canvas {
+  width: 100%;
+  max-width: 420px;
+  height: auto;
+  border-radius: 18px;
+  box-shadow: 0 18px 34px -16px rgba(69, 10, 10, 0.75);
+  border: 2px solid #f59e0b;
+  display: block;
+  margin: 0 auto;
+}
+
+/* ==============================================================================
    LEDGER DETAILS
    ============================================================================== */
 .ledger-view-header {

@@ -106,6 +106,27 @@ function App() {
   });
   const [ownerPhoto, setOwnerPhoto] = useState(null);
 
+  // Display & security preferences (persisted in localStorage)
+  const [largeText, setLargeText] = useState(() => {
+    try { return localStorage.getItem("mubd_large_text") === "1"; } catch (e) { return false; }
+  });
+  const [autoLockMin, setAutoLockMin] = useState(() => {
+    try {
+      const v = parseInt(localStorage.getItem("mubd_autolock_min") || "5", 10);
+      return isNaN(v) ? 5 : v;
+    } catch (e) { return 5; }
+  });
+
+  function setLargeTextPref(enabled) {
+    setLargeText(enabled);
+    try { localStorage.setItem("mubd_large_text", enabled ? "1" : "0"); } catch (e) { /* ignore */ }
+  }
+
+  function setAutoLockPref(minutes) {
+    setAutoLockMin(minutes);
+    try { localStorage.setItem("mubd_autolock_min", String(minutes)); } catch (e) { /* ignore */ }
+  }
+
   const [customers, setCustomers] = useState([]);
   const [totals, setTotals] = useState({ total_gave: 0, total_got: 0 });
   const [searchQuery, setSearchQuery] = useState("");
@@ -122,6 +143,11 @@ function App() {
   const [showCalcModal, setShowCalcModal] = useState(false);
   const [showWhatsAppModal, setShowWhatsAppModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [showEditCustomerModal, setShowEditCustomerModal] = useState(false);
+  const [showMonthlyInterestModal, setShowMonthlyInterestModal] = useState(false);
+  const [showMonthlyRegisterModal, setShowMonthlyRegisterModal] = useState(false);
+  const [showHisabCardModal, setShowHisabCardModal] = useState(false);
+  const [editingTx, setEditingTx] = useState(null);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [customerToDelete, setCustomerToDelete] = useState(null);
 
@@ -140,6 +166,23 @@ function App() {
     }
     loadInitialData();
   }, []);
+
+  // Auto-lock diary after inactivity (0 = never)
+  useEffect(() => {
+    if (!autoLockMin || isLocked) return undefined;
+    let timer = null;
+    const reset = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => setIsLocked(true), autoLockMin * 60 * 1000);
+    };
+    const events = ["pointerdown", "keydown", "touchstart", "wheel"];
+    events.forEach((ev) => window.addEventListener(ev, reset, { passive: true }));
+    reset();
+    return () => {
+      events.forEach((ev) => window.removeEventListener(ev, reset));
+      if (timer) clearTimeout(timer);
+    };
+  }, [autoLockMin, isLocked]);
 
   async function refreshProfile() {
     try {
@@ -324,7 +367,7 @@ function App() {
   }
 
   return (
-    <div className="app-container">
+    <div className={`app-container ${largeText ? "large-text" : ""}`}>
       {/* Top Header */}
       <header className="top-nav">
         <div className="top-nav-inner">
@@ -505,6 +548,24 @@ function App() {
             </button>
           ))}
         </div>
+
+        {/* Quick actions: monthly interest + monthly register */}
+        <div className="quick-actions-row">
+          <button
+            type="button"
+            className="quick-action-btn interest"
+            onClick={() => setShowMonthlyInterestModal(true)}
+          >
+            🌾 इस महीने का ब्याज जोड़ें
+          </button>
+          <button
+            type="button"
+            className="quick-action-btn register"
+            onClick={() => setShowMonthlyRegisterModal(true)}
+          >
+            📒 मंथली रजिस्टर
+          </button>
+        </div>
       </section>
 
       {/* Customer List */}
@@ -627,6 +688,13 @@ function App() {
           onSettle={() => setShowSettlementModal(true)}
           onWhatsApp={() => setShowWhatsAppModal(true)}
           onEditInterest={() => setShowInterestModal(true)}
+          validPin={validPin}
+          onEditCustomer={() => setShowEditCustomerModal(true)}
+          onHisabCard={() => setShowHisabCardModal(true)}
+          onEditTx={(tx) => {
+            setEditingTx(tx);
+            setShowAddTxModal(true);
+          }}
           onPhotoChange={async (dataURL) => {
             await Storage.updateCustomerPhoto(selectedCustomer.id, dataURL);
             const details = await Storage.getCustomerFullDetails(selectedCustomer.id);
@@ -650,13 +718,57 @@ function App() {
         />
       )}
 
+      {showEditCustomerModal && selectedCustomer && (
+        <EditCustomerModal
+          customer={selectedCustomer}
+          onClose={() => setShowEditCustomerModal(false)}
+          onSaved={async () => {
+            setShowEditCustomerModal(false);
+            const details = await Storage.getCustomerFullDetails(selectedCustomer.id);
+            setSelectedCustomer(details);
+            await refreshDashboard();
+          }}
+        />
+      )}
+
+      {showHisabCardModal && selectedCustomer && (
+        <HisabCardModal
+          customer={selectedCustomer}
+          profile={profile}
+          onClose={() => setShowHisabCardModal(false)}
+        />
+      )}
+
+      {showMonthlyInterestModal && (
+        <MonthlyInterestModal
+          customers={customers}
+          onClose={() => setShowMonthlyInterestModal(false)}
+          onApplied={async () => {
+            setShowMonthlyInterestModal(false);
+            await refreshDashboard();
+          }}
+        />
+      )}
+
+      {showMonthlyRegisterModal && (
+        <MonthlyRegisterModal
+          profile={profile}
+          onClose={() => setShowMonthlyRegisterModal(false)}
+        />
+      )}
+
       {showAddTxModal && selectedCustomer && (
         <AddTxModal
           customer={selectedCustomer}
           initialType={activeTxType}
-          onClose={() => setShowAddTxModal(false)}
+          editingTx={editingTx}
+          onClose={() => {
+            setShowAddTxModal(false);
+            setEditingTx(null);
+          }}
           onSuccess={async () => {
             setShowAddTxModal(false);
+            setEditingTx(null);
             await refreshDashboard();
           }}
         />
@@ -690,6 +802,15 @@ function App() {
           validPin={validPin}
           ownerPhoto={ownerPhoto}
           onPhotoChange={(dataURL) => setOwnerPhoto(dataURL)}
+          largeText={largeText}
+          onLargeTextChange={(v) => setLargeTextPref(v)}
+          autoLockMin={autoLockMin}
+          onAutoLockChange={(v) => setAutoLockPref(v)}
+          onDataRestored={async () => {
+            setSelectedCustomer(null);
+            await refreshProfile();
+            await refreshDashboard();
+          }}
           onClose={() => setShowSettingsModal(false)}
           onSaveProfile={(newProf) => {
             setProfile(newProf);
@@ -932,17 +1053,21 @@ function AddCustomerModal({ onClose, onSuccess }) {
 // ==============================================================================
 // MODAL: ADD TRANSACTION (LENT / REPAID)
 // ==============================================================================
-function AddTxModal({ customer, initialType, onClose, onSuccess }) {
-  const [type, setType] = useState(initialType || "CREDIT_GIVEN");
-  const [amount, setAmount] = useState("");
-  const [date, setDate] = useState(new Date().toISOString().split("T")[0]);
+function AddTxModal({ customer, initialType, editingTx, onClose, onSuccess }) {
+  const isEditing = !!editingTx;
+  const [type, setType] = useState(editingTx ? editingTx.type : initialType || "CREDIT_GIVEN");
+  const [amount, setAmount] = useState(editingTx ? String(editingTx.total_amount || "") : "");
+  const [date, setDate] = useState(editingTx ? editingTx.transaction_date : new Date().toISOString().split("T")[0]);
   const [dueDate, setDueDate] = useState(() => {
+    if (editingTx && editingTx.due_date) return editingTx.due_date;
     const d = new Date();
     d.setDate(d.getDate() + 15);
     return d.toISOString().split("T")[0];
   });
-  const [details, setDetails] = useState("");
-  const [mode, setMode] = useState("CASH");
+  const [details, setDetails] = useState(editingTx ? editingTx.item_details || "" : "");
+  const [mode, setMode] = useState(
+    editingTx && ["CASH", "UPI", "BANK_TRANSFER"].includes(editingTx.payment_mode) ? editingTx.payment_mode : "CASH"
+  );
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -952,15 +1077,27 @@ function AddTxModal({ customer, initialType, onClose, onSuccess }) {
       return;
     }
 
-    await Storage.addTransaction({
-      customer_id: customer.id,
-      type,
-      amount: numAmt,
-      date,
-      due_date: type === "CREDIT_GIVEN" ? dueDate : null,
-      item_details: details.trim(),
-      payment_mode: mode
-    });
+    if (isEditing) {
+      await Storage.updateTransaction(editingTx.id, {
+        type,
+        amount: numAmt,
+        date,
+        due_date: type === "CREDIT_GIVEN" ? dueDate : null,
+        item_details: details.trim(),
+        payment_mode: mode
+      });
+      alert("✅ लेन-देन सुधार दिया गया!");
+    } else {
+      await Storage.addTransaction({
+        customer_id: customer.id,
+        type,
+        amount: numAmt,
+        date,
+        due_date: type === "CREDIT_GIVEN" ? dueDate : null,
+        item_details: details.trim(),
+        payment_mode: mode
+      });
+    }
 
     onSuccess();
   }
@@ -972,7 +1109,7 @@ function AddTxModal({ customer, initialType, onClose, onSuccess }) {
       <div className="modal-sheet">
         <div className="modal-header">
           <div className="modal-title">
-            लेन-देन दर्ज करें: <span style={{ color: "var(--primary)" }}>{customer.name}</span>
+            {isEditing ? "✏️ लेन-देन सुधारें" : "लेन-देन दर्ज करें"}: <span style={{ color: "var(--primary)" }}>{customer.name}</span>
           </div>
           <button className="btn-close-modal" onClick={onClose}>✕</button>
         </div>
@@ -1058,7 +1195,7 @@ function AddTxModal({ customer, initialType, onClose, onSuccess }) {
               className="btn-primary-action"
               style={{ background: isLent ? "var(--gave-red)" : "var(--got-green)" }}
             >
-              {isLent ? "उधार दिया (- Lent) दर्ज करें" : "पैसे वापस मिले (+ Received) दर्ज करें"}
+              {isEditing ? "💾 सुधार सुरक्षित करें" : isLent ? "उधार दिया (- Lent) दर्ज करें" : "पैसे वापस मिले (+ Received) दर्ज करें"}
             </button>
           </div>
         </form>
@@ -1070,7 +1207,7 @@ function AddTxModal({ customer, initialType, onClose, onSuccess }) {
 // ==============================================================================
 // MODAL: CUSTOMER LEDGER (उधार-वापसी खाता विवरण)
 // ==============================================================================
-function LedgerModal({ customer, onClose, onRefresh, onAddTx, onSettle, onWhatsApp, onEditInterest, onPhotoChange, onDelete }) {
+function LedgerModal({ customer, onClose, onRefresh, onAddTx, onSettle, onWhatsApp, onEditInterest, onPhotoChange, onEditCustomer, onHisabCard, onEditTx, validPin, onDelete }) {
   const isEnabled = customer.interest_settings && customer.interest_settings.is_enabled;
   const compLabel = isEnabled
     ? customer.interest_settings.compounding_mode === "6_MONTHS"
@@ -1090,6 +1227,24 @@ function LedgerModal({ customer, onClose, onRefresh, onAddTx, onSettle, onWhatsA
     } catch (err) {
       alert("⚠️ फ़ोटो लोड नहीं हो सकी। कृपया कोई और फ़ोटो चुनें।");
     }
+  }
+
+  // Transaction delete (PIN-gated)
+  const [txToDelete, setTxToDelete] = useState(null);
+  const [txPin, setTxPin] = useState("");
+  const [txPinError, setTxPinError] = useState("");
+
+  async function confirmDeleteTx() {
+    if (txPin !== validPin) {
+      setTxPinError("❌ गलत पिन! सही सुरक्षा पिन डालें।");
+      return;
+    }
+    await Storage.deleteTransaction(txToDelete.id);
+    setTxToDelete(null);
+    setTxPin("");
+    setTxPinError("");
+    if (onRefresh) await onRefresh();
+    alert("✅ लेन-देन हटा दिया गया!");
   }
 
   return (
@@ -1137,6 +1292,14 @@ function LedgerModal({ customer, onClose, onRefresh, onAddTx, onSettle, onWhatsA
                 onClick={onEditInterest}
               >
                 ✏️ ब्याज दर बदलें
+              </button>
+              <button
+                type="button"
+                className="btn-sm-view"
+                style={{ padding: "4px 10px", fontSize: "12px", background: "#fefce8", color: "#854d0e", borderColor: "#fde047" }}
+                onClick={onEditCustomer}
+              >
+                👤 जानकारी बदलें
               </button>
             </div>
           </div>
@@ -1191,6 +1354,13 @@ function LedgerModal({ customer, onClose, onRefresh, onAddTx, onSettle, onWhatsA
           <button className="btn-sm-view" onClick={() => window.print()}>
             🖨️ पर्ची
           </button>
+          <button
+            className="btn-sm-view"
+            style={{ background: "#fff7ed", color: "#9a3412", borderColor: "#fdba74" }}
+            onClick={onHisabCard}
+          >
+            🪪 हिसाब कार्ड
+          </button>
           <button className="btn-delete-cust" style={{ padding: "8px 12px", fontSize: "12.5px" }} onClick={onDelete}>
             🗑️ हटाएं
           </button>
@@ -1222,6 +1392,30 @@ function LedgerModal({ customer, onClose, onRefresh, onAddTx, onSettle, onWhatsA
                     <div className={`tx-row-amt-val ${isGave ? "gave" : "got"}`}>
                       {isGave ? "-" : "+"}{RuralInterestEngine.formatINR(tx.total_amount)}
                     </div>
+                    <div className="tx-row-actions">
+                      {(tx.type === "CREDIT_GIVEN" || tx.type === "PAYMENT_RECEIVED") && (
+                        <button
+                          type="button"
+                          className="tx-action-btn"
+                          title="सुधारें"
+                          onClick={() => onEditTx && onEditTx(tx)}
+                        >
+                          ✏️
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="tx-action-btn danger"
+                        title="हटाएं"
+                        onClick={() => {
+                          setTxToDelete(tx);
+                          setTxPin("");
+                          setTxPinError("");
+                        }}
+                      >
+                        🗑️
+                      </button>
+                    </div>
                   </div>
                 </div>
               );
@@ -1247,6 +1441,62 @@ function LedgerModal({ customer, onClose, onRefresh, onAddTx, onSettle, onWhatsA
           </button>
         </div>
       </div>
+
+      {/* Transaction delete PIN gate */}
+      {txToDelete && (
+        <div
+          className="modal-backdrop open"
+          style={{ zIndex: 9999 }}
+          onClick={(e) => e.target === e.currentTarget && setTxToDelete(null)}
+        >
+          <div className="modal-sheet" style={{ maxWidth: "400px" }}>
+            <div className="modal-header" style={{ borderBottom: "1px solid #fee2e2", background: "#fff1f2" }}>
+              <div className="modal-title" style={{ color: "#e11d48" }}>🗑️ लेन-देन हटाएं</div>
+              <button className="btn-close-modal" onClick={() => setTxToDelete(null)}>✕</button>
+            </div>
+            <div className="modal-body" style={{ padding: "20px" }}>
+              <p style={{ fontSize: "13.5px", marginBottom: "6px" }}>
+                <strong>{RuralInterestEngine.formatINR(txToDelete.total_amount)}</strong> — {txToDelete.item_details || "लेन-देन"} ({txToDelete.transaction_date})
+              </p>
+              <p style={{ fontSize: "12.5px", color: "var(--text-muted)", marginBottom: "14px" }}>
+                ये लेन-देन हमेशा के लिए हट जाएगा और खाते की बकाया राशि ठीक हो जाएगी।
+              </p>
+              <div className="form-group" style={{ textAlign: "left", marginBottom: "14px" }}>
+                <label className="form-label">🔒 सुरक्षा पिन डालें</label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={4}
+                  className="form-input"
+                  style={{ textAlign: "center", letterSpacing: "10px", fontSize: "18px", fontWeight: 700 }}
+                  placeholder="••••"
+                  value={txPin}
+                  onChange={(e) => {
+                    setTxPin(e.target.value.replace(/\D/g, ""));
+                    setTxPinError("");
+                  }}
+                />
+                {txPinError && (
+                  <div style={{ color: "#e11d48", fontSize: "12.5px", marginTop: "6px", fontWeight: 600 }}>{txPinError}</div>
+                )}
+              </div>
+              <div style={{ display: "flex", gap: "10px" }}>
+                <button type="button" className="btn-sm-view" style={{ flex: 1, padding: "11px", background: "#f6f2f1" }} onClick={() => setTxToDelete(null)}>
+                  रद्द करें
+                </button>
+                <button
+                  type="button"
+                  className="btn-delete-cust"
+                  style={{ flex: 1, padding: "11px", fontWeight: 700, opacity: txPin.length === 4 ? 1 : 0.55 }}
+                  onClick={confirmDeleteTx}
+                >
+                  हाँ, हटाएं
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -1589,7 +1839,7 @@ function WhatsAppModal({ customer, onClose }) {
 // ==============================================================================
 // MODAL: SETTINGS & PROFILE
 // ==============================================================================
-function SettingsModal({ profile, validPin, ownerPhoto, onPhotoChange, onClose, onSaveProfile, onPinChange, onClearData }) {
+function SettingsModal({ profile, validPin, ownerPhoto, onPhotoChange, largeText, onLargeTextChange, autoLockMin, onAutoLockChange, onDataRestored, onClose, onSaveProfile, onPinChange, onClearData }) {
   const [ownerName, setOwnerName] = useState(profile.owner_name || "जयदेव सिंह");
   const [shopName, setShopName] = useState(profile.shop_name || "मेरी उधार-बाकी डायरी");
   const [upiId, setUpiId] = useState(profile.upi_id || "user@upi");
@@ -1620,6 +1870,93 @@ function SettingsModal({ profile, validPin, ownerPhoto, onPhotoChange, onClose, 
     await Storage.clearOwnerPhoto();
     setPhotoPreview(null);
     onPhotoChange(null);
+  }
+
+  // ---- Backup / Restore ----
+  const [restoreData, setRestoreData] = useState(null);
+  const [restoreFileName, setRestoreFileName] = useState("");
+  const [restorePin, setRestorePin] = useState("");
+  const [restoreError, setRestoreError] = useState("");
+
+  function downloadBlob(content, filename, type) {
+    const blob = new Blob([content], { type: type || "application/octet-stream" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }
+
+  async function handleDownloadBackup() {
+    const data = await Storage.exportAllData();
+    const dateStr = new Date().toISOString().split("T")[0];
+    downloadBlob(JSON.stringify(data, null, 2), `udhaar-diary-backup-${dateStr}.json`, "application/json");
+    alert(`✅ बैकअप तैयार है!\n${data.customers.length} खाते, ${data.transactions.length} लेन-देन इस फ़ाइल में सुरक्षित हैं।\nइस फ़ाइल को Drive/WhatsApp पर सुरक्षित रख दें।`);
+  }
+
+  async function handleDownloadCsv() {
+    const data = await Storage.exportAllData();
+    const dateStr = new Date().toISOString().split("T")[0];
+    const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const custRows = [
+      ["नाम", "मोबाइल", "गांव/पता", "उधार सीमा", "बकाया (Principal)"].join(","),
+      ...data.customers.map((c) =>
+        [c.name, c.phone, c.village_address, c.credit_limit, c.current_balance].map(esc).join(",")
+      )
+    ].join("\n");
+    const nameOf = (id) => (data.customers.find((c) => c.id === id) || {}).name || "";
+    const txRows = [
+      ["ग्राहक", "तारीख", "प्रकार", "रकम", "वादा तारीख", "माध्यम", "विवरण"].join(","),
+      ...data.transactions
+        .slice()
+        .sort((a, b) => (a.transaction_date || "").localeCompare(b.transaction_date || ""))
+        .map((t) =>
+          [nameOf(t.customer_id), t.transaction_date, t.type, t.total_amount, t.due_date || "", t.payment_mode || "", t.item_details || ""]
+            .map(esc)
+            .join(",")
+        )
+    ].join("\n");
+    downloadBlob("\ufeff" + custRows, `customers-${dateStr}.csv`, "text/csv;charset=utf-8");
+    setTimeout(() => downloadBlob("\ufeff" + txRows, `transactions-${dateStr}.csv`, "text/csv;charset=utf-8"), 400);
+  }
+
+  async function handleRestoreFile(e) {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (!parsed || (parsed.app !== "MeriUdharBakiDiary" && !Array.isArray(parsed.customers))) {
+        alert("⚠️ ये सही बैकअप फ़ाइल नहीं लग रही। कृपया इस app का बैकअप चुनें।");
+        return;
+      }
+      setRestoreData(parsed);
+      setRestoreFileName(file.name);
+      setRestorePin("");
+      setRestoreError("");
+    } catch (err) {
+      alert("⚠️ फ़ाइल पढ़ नहीं सकी। सही JSON बैकअप फ़ाइल चुनें।");
+    }
+  }
+
+  async function handleConfirmRestore() {
+    if (restorePin !== validPin) {
+      setRestoreError("❌ गलत पिन! बैकअप वापस लाने के लिए सही सुरक्षा पिन डालें।");
+      return;
+    }
+    const res = await Storage.importAllData(restoreData);
+    if (!res.success) {
+      alert("⚠️ बैकअप वापस नहीं आया। फ़ाइल सही है या नहीं, जांचें।");
+      return;
+    }
+    setRestoreData(null);
+    if (onDataRestored) await onDataRestored();
+    alert("✅ बैकअप वापस आ गया!\nआपका पुराना हिसाब अब इस फ़ोन पर दिखाई देगा।");
+    onClose();
   }
 
   async function handleProfileSubmit(e) {
@@ -1790,6 +2127,101 @@ function SettingsModal({ profile, validPin, ownerPhoto, onPhotoChange, onClose, 
             </form>
           </div>
 
+          {/* Backup & Restore */}
+          <div style={{ background: "#f0fdf4", border: "1.5px dashed #86efac", borderRadius: "var(--radius-md)", padding: "14px", marginBottom: "20px" }}>
+            <div style={{ fontWeight: 700, marginBottom: "4px", fontSize: "14px" }}>
+              💾 बैकअप लें / वापस लाएं (Backup & Restore)
+            </div>
+            <p style={{ fontSize: "12px", color: "var(--text-muted)", marginBottom: "12px" }}>
+              बैकअप फ़ाइल में आपके सभी खाते, लेन-देन, ब्याज और फ़ोटो सुरक्षित रहेंगे। फ़ोन बदले या
+              ख़राब हो जाए तब भी पुराना हिसाब वापस आ जाएगा।
+            </p>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginBottom: "10px" }}>
+              <button type="button" className="btn-sm-view" style={{ padding: "10px 14px", background: "#dcfce7", color: "#166534", borderColor: "#86efac", fontWeight: 700 }} onClick={handleDownloadBackup}>
+                📥 बैकअप डाउनलोड करें
+              </button>
+              <button type="button" className="btn-sm-view" style={{ padding: "10px 14px", background: "#ffffff", color: "#166534", borderColor: "#86efac", fontWeight: 700 }} onClick={handleDownloadCsv}>
+                📊 Excel (CSV) डाउनलोड
+              </button>
+              <label className="btn-sm-view" style={{ padding: "10px 14px", background: "#ffffff", color: "#166534", borderColor: "#86efac", fontWeight: 700, cursor: "pointer", margin: 0 }}>
+                📤 बैकअप वापस लाएं
+                <input type="file" accept="application/json,.json" onChange={handleRestoreFile} className="file-input-hidden" />
+              </label>
+            </div>
+
+            {restoreData && (
+              <div style={{ background: "#ffffff", border: "1.5px solid #fca5a5", borderRadius: "8px", padding: "12px" }}>
+                <div style={{ fontSize: "13px", fontWeight: 700, color: "#991b1b", marginBottom: "4px" }}>
+                  ⚠️ बैकअप वापस लाने से अभी का सारा हिसाब बदल जाएगा!
+                </div>
+                <p style={{ fontSize: "12px", color: "var(--text-muted)", marginBottom: "10px" }}>
+                  फ़ाइल: <strong>{restoreFileName}</strong> — {(restoreData.customers || []).length} खाते, {(restoreData.transactions || []).length} लेन-देन
+                </p>
+                <div className="form-group" style={{ marginBottom: "10px" }}>
+                  <label className="form-label">🔒 सुरक्षा पिन डालें</label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={4}
+                    className="form-input"
+                    style={{ textAlign: "center", letterSpacing: "10px", fontSize: "18px", fontWeight: 700 }}
+                    placeholder="••••"
+                    value={restorePin}
+                    onChange={(e) => {
+                      setRestorePin(e.target.value.replace(/\D/g, ""));
+                      setRestoreError("");
+                    }}
+                  />
+                  {restoreError && (
+                    <div style={{ color: "#e11d48", fontSize: "12.5px", marginTop: "6px", fontWeight: 600 }}>{restoreError}</div>
+                  )}
+                </div>
+                <div style={{ display: "flex", gap: "8px" }}>
+                  <button type="button" className="btn-sm-view" style={{ flex: 1, padding: "10px", background: "#f6f2f1" }} onClick={() => setRestoreData(null)}>
+                    रद्द करें
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-delete-cust"
+                    style={{ flex: 1, padding: "10px", fontWeight: 700, opacity: restorePin.length === 4 ? 1 : 0.55 }}
+                    onClick={handleConfirmRestore}
+                  >
+                    हाँ, बैकअप लाएं
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Display & auto-lock preferences */}
+          <div style={{ background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "var(--radius-md)", padding: "14px", marginBottom: "20px" }}>
+            <div style={{ fontWeight: 700, marginBottom: "10px", fontSize: "14px" }}>
+              🔤 दिखावट व सुरक्षा
+            </div>
+            <label style={{ display: "flex", alignItems: "center", gap: "8px", fontWeight: 700, cursor: "pointer", marginBottom: "12px" }}>
+              <input
+                type="checkbox"
+                style={{ width: "18px", height: "18px" }}
+                checked={!!largeText}
+                onChange={(e) => onLargeTextChange && onLargeTextChange(e.target.checked)}
+              />
+              <span>🔠 बड़े अक्षर (Large Text) — बुज़ुर्गों के लिए</span>
+            </label>
+            <div className="form-group" style={{ marginBottom: 0 }}>
+              <label className="form-label">⏱️ ऑटो-लॉक (कुछ देर इस्तेमाल न हो तो)</label>
+              <select
+                className="form-select"
+                value={String(autoLockMin || 0)}
+                onChange={(e) => onAutoLockChange && onAutoLockChange(parseInt(e.target.value, 10) || 0)}
+              >
+                <option value="0">कभी नहीं (Never)</option>
+                <option value="1">1 मिनट बाद</option>
+                <option value="2">2 मिनट बाद</option>
+                <option value="5">5 मिनट बाद</option>
+              </select>
+            </div>
+          </div>
+
           <hr style={{ border: 0, borderTop: "1px solid var(--border-color)", margin: "16px 0" }} />
 
           {/* Danger zone */}
@@ -1919,6 +2351,771 @@ function InterestEditModal({ customer, onClose, onSaved }) {
             </div>
           </div>
         </form>
+      </div>
+    </div>
+  );
+}
+
+// ==============================================================================
+// MODAL: EDIT CUSTOMER (जानकारी बदलें)
+// ==============================================================================
+function EditCustomerModal({ customer, onClose, onSaved }) {
+  const existing = customer.interest_settings || {};
+  const [name, setName] = useState(customer.name || "");
+  const [phone, setPhone] = useState(customer.phone || "");
+  const [village, setVillage] = useState(customer.village_address || "");
+  const [limit, setLimit] = useState(String(customer.credit_limit || 50000));
+  const [photo, setPhoto] = useState(customer.photo || null);
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [interestEnabled, setInterestEnabled] = useState(!!(existing.is_enabled ?? customer.interest_enabled));
+  const [rate, setRate] = useState(String(existing.monthly_rate_pct ?? customer.monthly_rate_pct ?? "2.0"));
+  const [compoundMode, setCompoundMode] = useState(existing.compounding_mode || customer.compounding_mode || "NONE");
+
+  async function handlePhotoFile(e) {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    setPhotoBusy(true);
+    try {
+      const dataURL = await Storage.resizeImage(file, 320, 0.82);
+      setPhoto(dataURL);
+    } catch (err) {
+      alert("⚠️ फ़ोटो लोड नहीं हो सकी। कृपया कोई और फ़ोटो चुनें।");
+    } finally {
+      setPhotoBusy(false);
+    }
+  }
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    if (!name.trim() || !phone.trim()) {
+      alert("कृपया नाम और मोबाइल नंबर भरें!");
+      return;
+    }
+    if (interestEnabled && (!(parseFloat(rate) > 0))) {
+      alert("⚠️ ब्याज चालू करने के लिए सही दर भरें (0 से ज़्यादा)!");
+      return;
+    }
+
+    const digits = phone.replace(/\D/g, "").slice(-10);
+    if (digits.length === 10) {
+      const all = await Storage.getAll("customers");
+      const dup = all.find(
+        (c) => c.id !== customer.id && (c.phone || "").replace(/\D/g, "").slice(-10) === digits
+      );
+      if (dup && !confirm(`⚠️ ये मोबाइल नंबर पहले से "${dup.name}" के खाते पर है।\n\nफिर भी इस ग्राहक का नंबर यही रखें?`)) {
+        return;
+      }
+    }
+
+    await Storage.updateCustomer(customer.id, {
+      name: name.trim(),
+      phone: phone.trim(),
+      village: village.trim(),
+      credit_limit: limit,
+      photo: photo || ""
+    });
+    await Storage.updateInterestSettings(customer.id, {
+      is_enabled: interestEnabled,
+      monthly_rate_pct: interestEnabled ? rate : 0,
+      compounding_mode: interestEnabled ? compoundMode : "NONE"
+    });
+
+    alert("✅ ग्राहक जानकारी सुधार दी गई!");
+    onSaved();
+  }
+
+  return (
+    <div className="modal-backdrop open" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal-sheet">
+        <div className="modal-header">
+          <div className="modal-title">✏️ ग्राहक जानकारी बदलें</div>
+          <button className="btn-close-modal" onClick={onClose}>✕</button>
+        </div>
+        <form onSubmit={handleSubmit}>
+          <div className="modal-body">
+            <div className="cust-photo-row">
+              <div className="cust-photo-frame">
+                {photo ? <img src={photo} alt="ग्राहक फ़ोटो" /> : <span>{name ? name.substring(0, 1) : "👤"}</span>}
+              </div>
+              <label className="btn-photo-pick" style={{ margin: 0 }}>
+                📷 {photo ? "फ़ोटो बदलें" : "फ़ोटो जोड़ें"}
+                <input type="file" accept="image/*" onChange={handlePhotoFile} className="file-input-hidden" disabled={photoBusy} />
+              </label>
+              {photo && (
+                <button type="button" className="btn-photo-remove" onClick={() => setPhoto(null)} disabled={photoBusy}>
+                  ✕ हटाएं
+                </button>
+              )}
+            </div>
+
+            <div className="form-group">
+              <label className="form-label">उधार लेने वाले का नाम *</label>
+              <input type="text" className="form-input" placeholder="उदा: रामेश्वर शर्मा" value={name} onChange={(e) => setName(e.target.value)} required />
+            </div>
+
+            <div className="form-group">
+              <label className="form-label">मोबाइल नंबर (WhatsApp Phone) *</label>
+              <input type="tel" className="form-input" placeholder="उदा: 9829123456" value={phone} onChange={(e) => setPhone(e.target.value)} required />
+            </div>
+
+            <div className="form-group">
+              <label className="form-label">गांव / पता / संबंध</label>
+              <input type="text" className="form-input" placeholder="उदा: रामपुरा, बस्सी या दोस्त / रिश्तेदार" value={village} onChange={(e) => setVillage(e.target.value)} />
+            </div>
+
+            <div className="form-group">
+              <label className="form-label">उधार सीमा (Max Loan Limit ₹)</label>
+              <input type="number" className="form-input" value={limit} onChange={(e) => setLimit(e.target.value)} />
+            </div>
+
+            <div style={{ background: "#fff7ed", border: "1.5px dashed #fdba74", padding: "12px", borderRadius: "8px", marginBottom: "16px" }}>
+              <label style={{ display: "flex", alignItems: "center", gap: "8px", fontWeight: 700, cursor: "pointer" }}>
+                <input type="checkbox" style={{ width: "18px", height: "18px" }} checked={interestEnabled} onChange={(e) => setInterestEnabled(e.target.checked)} />
+                <span>🌾 इस खाते पर ब्याज लागू करें</span>
+              </label>
+              {interestEnabled && (
+                <div style={{ marginTop: "10px" }}>
+                  <div className="form-group" style={{ marginBottom: "8px" }}>
+                    <label className="form-label">मासिक दर (₹ सैकड़ा प्रति माह)</label>
+                    <input type="number" step="0.25" min="0" className="form-input" value={rate} onChange={(e) => setRate(e.target.value)} />
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label">खाता पलटी / चक्रवृद्धि चक्र</label>
+                    <select className="form-select" value={compoundMode} onChange={(e) => setCompoundMode(e.target.value)}>
+                      <option value="NONE">साधारण ब्याज (Simple Interest)</option>
+                      <option value="6_MONTHS">छमाही खाता पलटी (6 Months Compound)</option>
+                      <option value="12_MONTHS">सालाना खाता पलटी (Annual Compound)</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div style={{ display: "flex", gap: "10px" }}>
+              <button type="button" className="btn-sm-view" style={{ flex: 1, padding: "12px", background: "#f6f2f1" }} onClick={onClose}>
+                रद्द करें
+              </button>
+              <button type="submit" className="btn-primary-action btn-submit-save" style={{ flex: 2, padding: "12px", width: "auto" }}>
+                💾 बदलाव सुरक्षित करें
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+// ==============================================================================
+// MODAL: MONTHLY INTEREST (इस महीने का ब्याज एक tap me जोड़ें)
+// ==============================================================================
+function MonthlyInterestModal({ customers, onClose, onApplied }) {
+  const [rows, setRows] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [pinInput, setPinInput] = useState("");
+  const [pinError, setPinError] = useState("");
+  const [applying, setApplying] = useState(false);
+
+  const today = new Date();
+  const monthKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}`;
+  const monthNames = ["जनवरी", "फरवरी", "मार्च", "अप्रैल", "मई", "जून", "जुलाई", "अगस्त", "सितंबर", "अक्टूबर", "नवंबर", "दिसंबर"];
+  const monthLabel = `${monthNames[today.getMonth()]} ${today.getFullYear()}`;
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const interestCusts = (customers || []).filter((c) => c.interest_enabled && c.monthly_rate_pct > 0 && c.current_balance > 0);
+      const loaded = [];
+      for (const c of interestCusts) {
+        const details = await Storage.getCustomerFullDetails(c.id);
+        if (!details) continue;
+        const already = details.transactions.some(
+          (t) =>
+            t.type === "INTEREST_APPLIED" &&
+            (t.auto_month === monthKey || ((t.transaction_date || "").startsWith(monthKey) && (t.item_details || "").includes("मासिक ब्याज")))
+        );
+        loaded.push({
+          id: c.id,
+          name: c.name,
+          rate: c.monthly_rate_pct,
+          balance: c.current_balance,
+          amount: already ? 0 : parseFloat((details.live_accrued_interest || 0).toFixed(2)),
+          already
+        });
+      }
+      if (!cancelled) {
+        setRows(loaded);
+        setLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const totalAmount = rows.reduce((sum, r) => sum + (r.amount || 0), 0);
+  const applicableCount = rows.filter((r) => !r.already && r.amount > 0).length;
+
+  // PIN is verified by caller via window prompt-free check below (validPin read from localStorage mirror)
+  function getValidPin() {
+    try { return localStorage.getItem("mubd_pin") || "1234"; } catch (e) { return "1234"; }
+  }
+
+  async function handleApply() {
+    if (pinInput !== getValidPin()) {
+      setPinError("❌ गलत पिन! सही सुरक्षा पिन डालें।");
+      return;
+    }
+    setApplying(true);
+    try {
+      const result = await Storage.applyMonthlyInterest();
+      alert(
+        `✅ ${monthLabel} का ब्याज जोड़ दिया गया!\n\n` +
+        `जोड़े गए खाते: ${result.applied.length}\nकुल ब्याज: ${RuralInterestEngine.formatINR(result.totalInterest)}` +
+        (result.alreadyApplied.length ? `\nपहले से जोड़े गए: ${result.alreadyApplied.length}` : "")
+      );
+      onApplied();
+    } finally {
+      setApplying(false);
+    }
+  }
+
+  return (
+    <div className="modal-backdrop open" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal-sheet" style={{ maxWidth: "560px" }}>
+        <div className="modal-header">
+          <div className="modal-title">🌾 {monthLabel} का ब्याज जोड़ें</div>
+          <button className="btn-close-modal" onClick={onClose}>✕</button>
+        </div>
+        <div className="modal-body">
+          <p style={{ fontSize: "12.5px", color: "var(--text-muted)", marginBottom: "12px" }}>
+            हर ब्याज वाले खाते पर आज तक जमा (unposted) ब्याज एक साथ जुड़ जाएगा। इस महीने यह सिर्फ़ एक बार ही जुड़ेगा — दोबारा दबाने से दोहराव नहीं होगा।
+          </p>
+
+          {loading ? (
+            <div style={{ textAlign: "center", padding: "20px", color: "var(--text-muted)" }}>हिसाब बन रहा है…</div>
+          ) : rows.length === 0 ? (
+            <div style={{ textAlign: "center", padding: "20px", color: "var(--text-muted)" }}>
+              कोई ब्याज वाला खाता बकाया नहीं है।
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: "8px", marginBottom: "14px", maxHeight: "320px", overflowY: "auto" }}>
+              {rows.map((r) => (
+                <div key={r.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", background: "#fff7ed", border: "1px solid #fed7aa", borderRadius: "8px", padding: "10px 12px" }}>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontWeight: 800, fontSize: "14px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{r.name}</div>
+                    <div style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>₹{r.rate} सैकड़ा/माह • मूलधन {RuralInterestEngine.formatINR(r.balance)}</div>
+                  </div>
+                  {r.already ? (
+                    <span className="badge badge-success">✅ इस महीने जोड़ दिया</span>
+                  ) : (
+                    <strong style={{ color: "#9a3412", whiteSpace: "nowrap" }}>+{RuralInterestEngine.formatINR(r.amount)}</strong>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {rows.length > 0 && (
+            <>
+              <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 800, fontSize: "15px", marginBottom: "12px" }}>
+                <span>कुल जोड़ा जाएगा ({applicableCount} खाते)</span>
+                <span style={{ color: "#9a3412" }}>{RuralInterestEngine.formatINR(totalAmount)}</span>
+              </div>
+
+              <div className="form-group" style={{ marginBottom: "14px" }}>
+                <label className="form-label">🔒 सुरक्षा पिन डालें (जोड़ने के लिए)</label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={4}
+                  className="form-input"
+                  style={{ textAlign: "center", letterSpacing: "10px", fontSize: "18px", fontWeight: 700 }}
+                  placeholder="••••"
+                  value={pinInput}
+                  onChange={(e) => {
+                    setPinInput(e.target.value.replace(/\D/g, ""));
+                    setPinError("");
+                  }}
+                />
+                {pinError && <div style={{ color: "#e11d48", fontSize: "12.5px", marginTop: "6px", fontWeight: 600 }}>{pinError}</div>}
+              </div>
+
+              <div style={{ display: "flex", gap: "10px" }}>
+                <button type="button" className="btn-sm-view" style={{ flex: 1, padding: "12px", background: "#f6f2f1" }} onClick={onClose}>
+                  रद्द करें
+                </button>
+                <button
+                  type="button"
+                  className="btn-primary-action btn-submit-save"
+                  style={{ flex: 2, padding: "12px", width: "auto", opacity: pinInput.length === 4 && totalAmount > 0 && !applying ? 1 : 0.55 }}
+                  disabled={applying || totalAmount <= 0}
+                  onClick={handleApply}
+                >
+                  {applying ? "जोड़ा जा रहा है…" : `🌾 ब्याज जोड़ें (${RuralInterestEngine.formatINR(totalAmount)})`}
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ==============================================================================
+// MODAL: MONTHLY REGISTER (मंथली रजिस्टर — print ready)
+// ==============================================================================
+function MonthlyRegisterModal({ profile, onClose }) {
+  const now = new Date();
+  const [month, setMonth] = useState(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`);
+  const [rows, setRows] = useState([]);
+  const [totals, setTotals] = useState({ gave: 0, got: 0, interest: 0, waived: 0 });
+  const [loading, setLoading] = useState(true);
+
+  const monthNames = ["जनवरी", "फरवरी", "मार्च", "अप्रैल", "मई", "जून", "जुलाई", "अगस्त", "सितंबर", "अक्टूबर", "नवंबर", "दिसंबर"];
+  const [year, mon] = month.split("-").map(Number);
+  const monthLabel = `${monthNames[(mon || 1) - 1]} ${year || ""}`;
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      setLoading(true);
+      const customers = await Storage.getAll("customers");
+      const allTxs = await Storage.getAll("transactions");
+      const lastDay = new Date(year, mon, 0).getDate();
+      const endStr = `${month}-${String(lastDay).padStart(2, "0")}`;
+      const signed = (t) => {
+        const amt = parseFloat(t.total_amount) || 0;
+        if (t.type === "CREDIT_GIVEN" || t.type === "INTEREST_APPLIED") return amt;
+        if (t.type === "PAYMENT_RECEIVED" || t.type === "DISCOUNT_WAIVED") return -amt;
+        return 0;
+      };
+      const typeLabel = (t) =>
+        t === "CREDIT_GIVEN" ? "उधार दिया" : t === "PAYMENT_RECEIVED" ? "वापस मिला" : t === "INTEREST_APPLIED" ? "ब्याज जोड़ा" : t === "DISCOUNT_WAIVED" ? "ब्याज छूट" : t;
+
+      const built = [];
+      const tot = { gave: 0, got: 0, interest: 0, waived: 0 };
+      customers.forEach((c) => {
+        const custTxs = allTxs
+          .filter((t) => t.customer_id === c.id)
+          .sort((a, b) => (a.transaction_date || "").localeCompare(b.transaction_date || ""));
+        const monthTxs = custTxs.filter((t) => (t.transaction_date || "").startsWith(month));
+        const monthEndBalance = parseFloat(custTxs.filter((t) => (t.transaction_date || "") <= endStr).reduce((s, t) => s + signed(t), 0).toFixed(2));
+        if (monthTxs.length === 0 && monthEndBalance === 0) return;
+        const row = {
+          customer: c,
+          monthTxs: monthTxs.map((t) => ({ ...t, typeLabel: typeLabel(t.type) })),
+          gave: 0, got: 0, interest: 0, waived: 0, monthEndBalance
+        };
+        monthTxs.forEach((t) => {
+          const amt = parseFloat(t.total_amount) || 0;
+          if (t.type === "CREDIT_GIVEN") { row.gave += amt; tot.gave += amt; }
+          else if (t.type === "PAYMENT_RECEIVED") { row.got += amt; tot.got += amt; }
+          else if (t.type === "INTEREST_APPLIED") { row.interest += amt; tot.interest += amt; }
+          else if (t.type === "DISCOUNT_WAIVED") { row.waived += amt; tot.waived += amt; }
+        });
+        built.push(row);
+      });
+
+      if (!cancelled) {
+        setRows(built);
+        setTotals(tot);
+        setLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [month]);
+
+  function escHtml(s) {
+    return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+
+  function handlePrint() {
+    const inr = (n) => RuralInterestEngine.formatINR(n);
+    const summaryRows = rows
+      .map(
+        (r) =>
+          `<tr><td>${escHtml(r.customer.name)}</td><td class="r">${inr(r.gave)}</td><td class="r">${inr(r.got)}</td><td class="r">${inr(r.interest)}</td><td class="r">${inr(r.waived)}</td><td class="r b">${inr(r.monthEndBalance)}</td></tr>`
+      )
+      .join("");
+    const detailBlocks = rows
+      .map((r) => {
+        const trs = r.monthTxs.length
+          ? r.monthTxs.map((t) => `<tr><td>${escHtml(t.transaction_date)}</td><td>${escHtml(t.typeLabel)}</td><td class="r">${inr(t.total_amount)}</td><td>${escHtml(t.payment_mode || "")}</td><td>${escHtml(t.item_details || "")}</td></tr>`).join("")
+          : `<tr><td colspan="5">इस महीने कोई लेन-देन नहीं</td></tr>`;
+        return `<h3>${escHtml(r.customer.name)} <span class="sub">${escHtml(r.customer.phone || "")}</span></h3><table><thead><tr><th>तारीख</th><th>प्रकार</th><th class="r">रकम</th><th>माध्यम</th><th>विवरण</th></tr></thead><tbody>${trs}</tbody></table>`;
+      })
+      .join("");
+
+    const html =
+      `<!DOCTYPE html><html lang="hi"><head><meta charset="utf-8"><title>मंथली रजिस्टर — ${escHtml(monthLabel)}</title>` +
+      `<style>body{font-family:'Noto Sans Devanagari',sans-serif;margin:24px;color:#1c0a0a}` +
+      `h1{font-size:22px;margin:0 0 2px}h2{font-size:17px;margin:14px 0 6px;color:#7f1d1d}h3{font-size:15px;margin:18px 0 4px}.sub{font-size:12px;color:#666;font-weight:normal}` +
+      `.meta{color:#666;font-size:12px}table{border-collapse:collapse;width:100%;margin-bottom:8px;font-size:13px}` +
+      `th,td{border:1px solid #999;padding:6px 8px;text-align:left}th{background:#7f1d1d;color:#fff}.r{text-align:right}.b{font-weight:700}` +
+      `.sign{margin-top:36px;display:flex;justify-content:space-between;font-size:13px}.tot{font-weight:800}@media print{body{margin:10mm}}</style></head><body>` +
+      `<h1>${escHtml(profile.shop_name || "मेरी उधार-बाकी डायरी")}</h1>` +
+      `<div class="meta">${escHtml(profile.owner_name || "")} • मंथली रजिस्टर — ${escHtml(monthLabel)} • छपाई तारीख: ${new Date().toLocaleDateString("hi-IN")}</div>` +
+      `<h2>सारांश (Summary)</h2><table><thead><tr><th>ग्राहक</th><th class="r">उधार दिया</th><th class="r">वापस मिला</th><th class="r">ब्याज जोड़ा</th><th class="r">ब्याज छूट</th><th class="r">महीने अंत बकाया</th></tr></thead><tbody>${summaryRows}` +
+      `<tr class="tot"><td>कुल योग</td><td class="r">${inr(totals.gave)}</td><td class="r">${inr(totals.got)}</td><td class="r">${inr(totals.interest)}</td><td class="r">${inr(totals.waived)}</td><td class="r">${inr(rows.reduce((s, r) => s + r.monthEndBalance, 0))}</td></tr></tbody></table>` +
+      `<h2>ग्राहक-वार विवरण</h2>${detailBlocks || "<p>इस महीने कोई खाता नहीं है।</p>"}` +
+      `<div class="sign"><span>ग्राहक हस्ताक्षर: ______________</span><span>${escHtml(profile.owner_name || "")} हस्ताक्षर: ______________</span></div>` +
+      `</body></html>`;
+
+    const win = window.open("", "_blank", "width=900,height=720");
+    if (!win) {
+      downloadBlobFallback(html);
+      return;
+    }
+    win.document.open();
+    win.document.write(html);
+    win.document.close();
+    win.focus();
+    setTimeout(() => { try { win.print(); } catch (e) { /* ignore */ } }, 350);
+  }
+
+  function downloadBlobFallback(html) {
+    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `monthly-register-${month}.html`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    alert("⚠️ ब्राउज़र ने नई विंडो रोकी है, इसलिए HTML फ़ाइल डाउनलोड हो गई है। उसे खोलकर Print दबाएं।");
+  }
+
+  return (
+    <div className="modal-backdrop open" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal-sheet" style={{ maxWidth: "720px" }}>
+        <div className="modal-header">
+          <div className="modal-title">📒 मंथली रजिस्टर — {monthLabel}</div>
+          <button className="btn-close-modal" onClick={onClose}>✕</button>
+        </div>
+        <div className="modal-body">
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "10px", alignItems: "flex-end", marginBottom: "14px" }}>
+            <div className="form-group" style={{ marginBottom: 0, flex: "1 1 180px" }}>
+              <label className="form-label">महीना चुनें</label>
+              <input type="month" className="form-input" value={month} onChange={(e) => e.target.value && setMonth(e.target.value)} />
+            </div>
+            <button type="button" className="btn-primary-action btn-submit-save" style={{ width: "auto", padding: "11px 18px" }} onClick={handlePrint}>
+              🖨️ रजिस्टर छापें (Print)
+            </button>
+          </div>
+
+          {loading ? (
+            <div style={{ textAlign: "center", padding: "20px", color: "var(--text-muted)" }}>रजिस्टर बन रहा है…</div>
+          ) : (
+            <>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(130px,1fr))", gap: "8px", marginBottom: "14px" }}>
+                <div className="register-stat"><span>उधार दिया</span><strong>{RuralInterestEngine.formatINR(totals.gave)}</strong></div>
+                <div className="register-stat"><span>वापस मिला</span><strong>{RuralInterestEngine.formatINR(totals.got)}</strong></div>
+                <div className="register-stat"><span>ब्याज जोड़ा</span><strong>{RuralInterestEngine.formatINR(totals.interest)}</strong></div>
+                <div className="register-stat"><span>ब्याज छूट</span><strong>{RuralInterestEngine.formatINR(totals.waived)}</strong></div>
+              </div>
+
+              {rows.length === 0 ? (
+                <div style={{ textAlign: "center", padding: "20px", color: "var(--text-muted)" }}>इस महीने कोई खाता/लेन-देन नहीं है।</div>
+              ) : (
+                <div style={{ overflowX: "auto" }}>
+                  <table className="register-table">
+                    <thead>
+                      <tr><th>ग्राहक</th><th>उधार दिया</th><th>वापस मिला</th><th>ब्याज</th><th>महीने अंत बकाया</th></tr>
+                    </thead>
+                    <tbody>
+                      {rows.map((r) => (
+                        <tr key={r.customer.id}>
+                          <td><strong>{r.customer.name}</strong><br /><small>{r.customer.phone}</small></td>
+                          <td>{RuralInterestEngine.formatINR(r.gave)}</td>
+                          <td>{RuralInterestEngine.formatINR(r.got)}</td>
+                          <td>{RuralInterestEngine.formatINR(r.interest)}</td>
+                          <td><strong>{RuralInterestEngine.formatINR(r.monthEndBalance)}</strong></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ==============================================================================
+// MODAL: HISAB CARD (UPI QR + photo card image)
+// ==============================================================================
+function HisabCardModal({ customer, profile, onClose }) {
+  const canvasRef = useRef(null);
+  const qrBoxRef = useRef(null);
+
+  const principal = customer.current_balance || 0;
+  const accrued = customer.live_accrued_interest || 0;
+  const total = customer.total_payable_now ?? principal + accrued;
+  const settings = customer.interest_settings || {};
+  const upiId = profile.upi_id || "";
+  const hasRealUpi = !!upiId && upiId !== "user@upi" && upiId.includes("@");
+  const todayLabel = new Date().toLocaleDateString("hi-IN", { day: "numeric", month: "long", year: "numeric" });
+
+  const upiString = hasRealUpi
+    ? `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(profile.shop_name || "")}&am=${Math.max(0, total).toFixed(2)}&cu=INR&tn=${encodeURIComponent("Hisab: " + customer.name)}`
+    : upiId;
+
+  // 1) Render QR into hidden box (offline qrcodejs library)
+  useEffect(() => {
+    try {
+      if (qrBoxRef.current && window.QRCode) {
+        qrBoxRef.current.innerHTML = "";
+        new QRCode(qrBoxRef.current, {
+          text: upiString || "UPI",
+          width: 220,
+          height: 220,
+          colorDark: "#450a0a",
+          colorLight: "#ffffff",
+          correctLevel: QRCode.CorrectLevel.M
+        });
+      }
+    } catch (e) { /* QR library unavailable — card will show UPI text */ }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 2) Draw the card on canvas
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const ctx = canvas.getContext("2d");
+      const W = canvas.width;
+      const H = canvas.height;
+      const font = (w, s) => `${w} ${s}px 'Noto Sans Devanagari', 'Segoe UI', sans-serif`;
+      const center = (y) => { ctx.textAlign = "center"; ctx.fillText("", 0, 0); };
+
+      const rr = (x, y, w, h, r) => {
+        ctx.beginPath();
+        ctx.moveTo(x + r, y);
+        ctx.arcTo(x + w, y, x + w, y + h, r);
+        ctx.arcTo(x + w, y + h, x, y + h, r);
+        ctx.arcTo(x, y + h, x, y, r);
+        ctx.arcTo(x, y, x + w, y, r);
+        ctx.closePath();
+      };
+
+      // Background (deep maroon + gold, app theme)
+      const grad = ctx.createLinearGradient(0, 0, 0, H);
+      grad.addColorStop(0, "#5b1010");
+      grad.addColorStop(0.55, "#450a0a");
+      grad.addColorStop(1, "#2a0808");
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, W, H);
+      ctx.strokeStyle = "#f59e0b";
+      ctx.lineWidth = 10;
+      ctx.strokeRect(20, 20, W - 40, H - 40);
+      ctx.strokeStyle = "#fde68a";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(40, 40, W - 80, H - 80);
+
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#ffffff";
+      ctx.font = font(900, 46);
+      ctx.fillText(profile.shop_name || "मेरी उधार-बाकी डायरी", W / 2, 105);
+      ctx.fillStyle = "#fde68a";
+      ctx.font = font(600, 27);
+      ctx.fillText(profile.owner_name || "", W / 2, 145);
+      ctx.fillStyle = "#f59e0b";
+      ctx.fillRect(W / 2 - 160, 168, 320, 4);
+      ctx.fillStyle = "#fca5a5";
+      ctx.font = font(700, 24);
+      ctx.fillText("॥ उधार खाता ॥", W / 2, 205);
+
+      // Photo (circle) or initial
+      const cx = W / 2, cy = 335, rad = 108;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+      ctx.closePath();
+      ctx.clip();
+      if (customer.photo) {
+        try {
+          const img = await new Promise((res, rej) => {
+            const im = new Image();
+            im.onload = () => res(im);
+            im.onerror = rej;
+            im.src = customer.photo;
+          });
+          if (cancelled) return;
+          const scale = Math.max((rad * 2) / img.width, (rad * 2) / img.height);
+          const dw = img.width * scale;
+          const dh = img.height * scale;
+          ctx.drawImage(img, cx - dw / 2, cy - dh / 2, dw, dh);
+        } catch (e) {
+          ctx.fillStyle = "#f59e0b";
+          ctx.fillRect(cx - rad, cy - rad, rad * 2, rad * 2);
+          ctx.fillStyle = "#450a0a";
+          ctx.font = font(900, 96);
+          ctx.textAlign = "center";
+          ctx.fillText((customer.name || "?").substring(0, 1), cx, cy + 36);
+        }
+      } else {
+        ctx.fillStyle = "#f59e0b";
+        ctx.fillRect(cx - rad, cy - rad, rad * 2, rad * 2);
+        ctx.fillStyle = "#450a0a";
+        ctx.font = font(900, 96);
+        ctx.textAlign = "center";
+        ctx.fillText((customer.name || "?").substring(0, 1), cx, cy + 36);
+      }
+      ctx.restore();
+      ctx.strokeStyle = "#fde68a";
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Name / phone / village — shrink name font if needed
+      ctx.fillStyle = "#ffffff";
+      let nameSize = 54;
+      ctx.font = font(900, nameSize);
+      while (ctx.measureText(customer.name || "").width > W - 160 && nameSize > 28) {
+        nameSize -= 4;
+        ctx.font = font(900, nameSize);
+      }
+      ctx.fillText(customer.name || "", W / 2, 520);
+      ctx.font = font(600, 29);
+      ctx.fillStyle = "#fde68a";
+      ctx.fillText(`📞 ${customer.phone || ""}`, W / 2, 565);
+      ctx.fillStyle = "#d6c7c7";
+      ctx.font = font(500, 26);
+      ctx.fillText(`📍 ${customer.village_address || "पता दर्ज नहीं"}`, W / 2, 602);
+
+      // Amount box (cream)
+      rr(110, 640, W - 220, 258, 22);
+      ctx.fillStyle = "#fff7ed";
+      ctx.fill();
+      ctx.strokeStyle = "#f59e0b";
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      const rowY = [702, 752];
+      ctx.font = font(600, 30);
+      ctx.fillStyle = "#57534e";
+      ctx.textAlign = "left";
+      ctx.fillText("दिया गया मूलधन (Principal)", 150, rowY[0]);
+      ctx.fillText(settings.is_enabled ? `ब्याज (₹${settings.monthly_rate_pct} सैकड़ा/माह)` : "ब्याज", 150, rowY[1]);
+      ctx.textAlign = "right";
+      ctx.fillStyle = "#1c0a0a";
+      ctx.font = font(800, 32);
+      ctx.fillText(RuralInterestEngine.formatINR(principal), W - 150, rowY[0]);
+      ctx.fillText(RuralInterestEngine.formatINR(accrued), W - 150, rowY[1]);
+
+      ctx.strokeStyle = "#f59e0b";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(150, 782);
+      ctx.lineTo(W - 150, 782);
+      ctx.stroke();
+      ctx.textAlign = "left";
+      ctx.fillStyle = "#7f1d1d";
+      ctx.font = font(900, 34);
+      ctx.fillText("कुल बकाया राशि", 150, 845);
+      ctx.textAlign = "right";
+      ctx.font = font(900, 44);
+      ctx.fillText(RuralInterestEngine.formatINR(total), W - 150, 850);
+
+      // QR box
+      const qrSize = 196;
+      const qrX = W / 2 - qrSize / 2 - 14;
+      const qrY = 928;
+      rr(qrX, qrY, qrSize + 28, qrSize + 28, 16);
+      ctx.fillStyle = "#ffffff";
+      ctx.fill();
+      const qrCanvas = qrBoxRef.current && qrBoxRef.current.querySelector("canvas");
+      const qrImg = qrBoxRef.current && qrBoxRef.current.querySelector("img");
+      const qrSrc = qrCanvas || qrImg;
+      if (qrSrc) {
+        try { ctx.drawImage(qrSrc, qrX + 14, qrY + 14, qrSize, qrSize); } catch (e) { /* text fallback below */ }
+      } else {
+        ctx.fillStyle = "#450a0a";
+        ctx.font = font(700, 24);
+        ctx.textAlign = "center";
+        ctx.fillText(upiId || "UPI ID सेट करें", W / 2, qrY + qrSize / 2);
+      }
+
+      ctx.fillStyle = "#fde68a";
+      ctx.font = font(700, 25);
+      ctx.textAlign = "center";
+      ctx.fillText(hasRealUpi ? "QR स्कैन करके भुगतान करें" : "UPI से भुगतान करें", W / 2, qrY + qrSize + 62);
+      ctx.fillStyle = "#d6c7c7";
+      ctx.font = font(500, 22);
+      ctx.fillText(upiId || "", W / 2, qrY + qrSize + 94);
+      ctx.fillText(`${todayLabel} • धन्यवाद!`, W / 2, qrY + qrSize + 128);
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  function canvasToBlob(cb) {
+    const canvas = canvasRef.current;
+    if (canvas && canvas.toBlob) canvas.toBlob(cb, "image/png");
+    else cb(null);
+  }
+
+  function handleDownload() {
+    canvasToBlob((blob) => {
+      if (!blob) return;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `hisab-card-${customer.name || "customer"}.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 3000);
+    });
+  }
+
+  async function handleShare() {
+    const blob = await new Promise((res) => canvasToBlob(res));
+    if (!blob) return;
+    const file = new File([blob], `hisab-card-${customer.name || "customer"}.png`, { type: "image/png" });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file], title: "उधार खाता", text: `${profile.shop_name || ""} — ${customer.name}: ${RuralInterestEngine.formatINR(total)} बकाया` });
+        return;
+      } catch (e) { /* user cancelled */ return; }
+    }
+    handleDownload();
+    alert("📤 हिसाब कार्ड डाउनलोड हो गया है।\nइसे WhatsApp पर भेजने के लिए गैलरी से चुनें।");
+  }
+
+  return (
+    <div className="modal-backdrop open" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal-sheet" style={{ maxWidth: "520px" }}>
+        <div className="modal-header">
+          <div className="modal-title">🪪 हिसाब कार्ड (UPI QR)</div>
+          <button className="btn-close-modal" onClick={onClose}>✕</button>
+        </div>
+        <div className="modal-body" style={{ textAlign: "center" }}>
+          <div ref={qrBoxRef} style={{ position: "absolute", left: "-9999px", top: 0, width: 220, height: 220, overflow: "hidden" }} />
+          <canvas ref={canvasRef} width="900" height="1320" className="hisab-card-canvas" />
+          {!hasRealUpi && (
+            <div style={{ fontSize: "12.5px", color: "#92400e", background: "#fffbeb", border: "1px dashed #fcd34d", borderRadius: "8px", padding: "8px 10px", marginTop: "10px" }}>
+              ⚠️ सही UPI QR के लिए Settings में अपना असली UPI ID सेट करें।
+            </div>
+          )}
+          <div style={{ display: "flex", gap: "10px", marginTop: "14px" }}>
+            <button type="button" className="btn-sm-view" style={{ flex: 1, padding: "12px", background: "#f6f2f1" }} onClick={handleDownload}>
+              ⬇️ कार्ड डाउनलोड
+            </button>
+            <button type="button" className="btn-primary-action btn-submit-save" style={{ flex: 1.4, padding: "12px", width: "auto" }} onClick={handleShare}>
+              📤 WhatsApp / Share
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   );
