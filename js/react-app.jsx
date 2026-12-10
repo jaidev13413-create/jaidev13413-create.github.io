@@ -77,6 +77,85 @@ function getAvatarStyle(name) {
   };
 }
 
+// Parse a spoken amount (Hindi words or digits) -> number, or null.
+// Examples: "दो हज़ार रुपये" -> 2000, "paanch sau" -> 500, "ek lakh" -> 100000, "₹5,000" -> 5000
+function parseHindiAmount(text) {
+  if (!text) return null;
+  const t = String(text).toLowerCase();
+
+  const wordNums = {
+    "ek": 1, "एक": 1,
+    "do": 2, "दो": 2,
+    "teen": 3, "तीन": 3,
+    "chaar": 4, "चार": 4,
+    "paanch": 5, "पाँच": 5, "पांच": 5,
+    "chhah": 6, "छह": 6, "छः": 6,
+    "saat": 7, "सात": 7,
+    "aath": 8, "आठ": 8,
+    "nau": 9, "नौ": 9,
+    "das": 10, "दस": 10,
+    "gyarah": 11, "ग्यारह": 11,
+    "barah": 12, "बारह": 12,
+    "terah": 13, "तेरह": 13,
+    "chaudah": 14, "चौदह": 14,
+    "pandrah": 15, "पंद्रह": 15,
+    "solah": 16, "सोलह": 16,
+    "satrah": 17, "सत्रह": 17,
+    "atharah": 18, "अठारह": 18,
+    "unnis": 19, "उन्नीस": 19,
+    "bees": 20, "बीस": 20,
+    "tees": 30, "तीस": 30,
+    "chaalees": 40, "चालीस": 40,
+    "pachaas": 50, "पचास": 50,
+    "saath": 60, "साठ": 60,
+    "sattar": 70, "सत्तर": 70,
+    "assi": 80, "अस्सी": 80,
+    "nabbe": 90, "नब्बे": 90,
+    "dhai": 2.5, "ढाई": 2.5,
+    "dedh": 1.5, "डेढ़": 1.5, "डेढ": 1.5
+  };
+  const mults = {
+    "sau": 100, "सौ": 100,
+    "hazar": 1000, "hazaar": 1000, "हज़ार": 1000, "हजार": 1000,
+    "lakh": 100000, "लाख": 100000,
+    "crore": 10000000, "करोड़": 10000000
+  };
+
+  // Digit-based first ("5000", "₹5,000", "2.5 hazar")
+  const digitMatch = t.match(/(\d[\d,]*(?:\.\d+)?)/);
+  if (digitMatch) {
+    let n = parseFloat(digitMatch[1].replace(/,/g, ""));
+    const rest = t.slice(digitMatch.index + digitMatch[0].length);
+    const wm = rest.match(/^\s*(hazaar|hazar|हज़ार|हजार|lakh|लाख|crore|करोड़|sau|सौ)/);
+    if (wm && mults[wm[1]]) n = n * mults[wm[1]];
+    return n > 0 ? n : null;
+  }
+
+  // Word-based ("do hazar paanch sau" -> 2500)
+  // \p{M} is needed: Devanagari matras (ा, ो, ी…) are marks, not letters.
+  const tokens = t.split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean);
+  let total = 0;
+  let current = 0;
+  let found = false;
+  for (const tok of tokens) {
+    if (wordNums[tok] !== undefined) {
+      current += wordNums[tok];
+      found = true;
+    } else if (mults[tok] !== undefined) {
+      const m = mults[tok];
+      if (m >= 1000) {
+        total += (current || 1) * m;
+        current = 0;
+      } else {
+        current = (current || 1) * m;
+      }
+      found = true;
+    }
+  }
+  const result = total + current;
+  return found && result > 0 ? result : null;
+}
+
 // ==============================================================================
 // MAIN ROOT APP COMPONENT
 // ==============================================================================
@@ -1069,6 +1148,81 @@ function AddTxModal({ customer, initialType, editingTx, onClose, onSuccess }) {
     editingTx && ["CASH", "UPI", "BANK_TRANSFER"].includes(editingTx.payment_mode) ? editingTx.payment_mode : "CASH"
   );
 
+  // Voice entry (Chrome Web Speech API — hi-IN). Fills amount/type/note directly.
+  const SpeechRecognition = typeof window !== "undefined" ? window.SpeechRecognition || window.webkitSpeechRecognition : null;
+  const voiceSupported = !!SpeechRecognition && !isEditing;
+  const [voiceListening, setVoiceListening] = useState(false);
+  const [voiceText, setVoiceText] = useState("");
+  const recognitionRef = useRef(null);
+
+  function applyVoiceText(text) {
+    setVoiceText(text);
+    const t = text.toLowerCase();
+    const gotWords = ["वापस", "wapas", "mila", "मिला", "jama", "जमा", "paisa", "पैसे", "lautaya", "लौटाया", "chuka", "चुका"];
+    const gaveWords = ["diya", "दिया", "udhar", "उधार", "lent", "दे दिया"];
+    // only flip type when speech clearly says repayment/lent
+    if (gotWords.some((w) => t.includes(w))) setType("PAYMENT_RECEIVED");
+    else if (gaveWords.some((w) => t.includes(w))) setType("CREDIT_GIVEN");
+
+    const amt = parseHindiAmount(text);
+    if (amt) setAmount(String(amt));
+
+    // Keep the spoken words as the note unless it is just a pure amount
+    const cleaned = text.replace(/\d[\d,]*/g, "").trim();
+    if (cleaned && cleaned.length >= 2) setDetails(text);
+  }
+
+  function toggleVoice() {
+    if (!voiceSupported) return;
+    if (voiceListening) {
+      try { recognitionRef.current && recognitionRef.current.stop(); } catch (e) { /* ignore */ }
+      setVoiceListening(false);
+      return;
+    }
+    try {
+      const rec = new SpeechRecognition();
+      rec.lang = "hi-IN";
+      rec.interimResults = true;
+      rec.continuous = false;
+      rec.maxAlternatives = 1;
+      rec.onresult = (event) => {
+        let finalText = "";
+        let interimText = "";
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const r = event.results[i];
+          if (r.isFinal) finalText += r[0].transcript;
+          else interimText += r[0].transcript;
+        }
+        const text = (finalText || interimText).trim();
+        if (text) applyVoiceText(text);
+        if (finalText) setVoiceListening(false);
+      };
+      rec.onerror = (event) => {
+        setVoiceListening(false);
+        if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+          alert("⚠️ माइक की अनुमति नहीं मिली।\nब्राउज़र/फ़ोन की Settings में Microphone अनुमति दें, फिर दोबारा कोशिश करें।");
+        } else if (event.error === "no-speech") {
+          alert("🎙️ कुछ सुनाई नहीं दिया — कृपया फिर से बोलें।");
+        } else if (event.error === "network") {
+          alert("⚠️ वॉइस के लिए इंटरनेट चाहिए (Chrome की सुविधा)।\nनेटवर्क चालू करके फिर कोशिश करें।");
+        }
+      };
+      rec.onend = () => setVoiceListening(false);
+      rec.start();
+      recognitionRef.current = rec;
+      setVoiceListening(true);
+    } catch (e) {
+      setVoiceListening(false);
+      alert("⚠️ वॉइस शुरू नहीं हो सकी। कृपया हाथ से भरें।");
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      try { recognitionRef.current && recognitionRef.current.stop(); } catch (e) { /* ignore */ }
+    };
+  }, []);
+
   async function handleSubmit(e) {
     e.preventDefault();
     const numAmt = parseFloat(amount);
@@ -1131,6 +1285,32 @@ function AddTxModal({ customer, initialType, editingTx, onClose, onSuccess }) {
                 🟢 पैसे वापस मिले (+ Got)
               </button>
             </div>
+
+            {/* Voice entry */}
+            {voiceSupported ? (
+              <div style={{ background: voiceListening ? "#fff1f2" : "#fff7ed", border: `1.5px dashed ${voiceListening ? "#fda4af" : "#fdba74"}`, borderRadius: "10px", padding: "10px 12px", marginBottom: "14px" }}>
+                <button
+                  type="button"
+                  className="btn-sm-view"
+                  style={{ width: "100%", padding: "11px", fontWeight: 800, fontSize: "15px", background: voiceListening ? "#e11d48" : "#fff", color: voiceListening ? "#fff" : "#9a3412", borderColor: voiceListening ? "#e11d48" : "#fdba74" }}
+                  onClick={toggleVoice}
+                >
+                  {voiceListening ? "🔴 सुन रहा है… बोलें (रोकने के लिए दबाएं)" : "🎙️ बोलकर भरें — “दो हज़ार रुपये उधार दिया”"}
+                </button>
+                {voiceText && (
+                  <div style={{ fontSize: "12.5px", color: "var(--text-muted)", marginTop: "8px", textAlign: "center" }}>
+                    सुना: <strong style={{ color: "var(--primary)" }}>{voiceText}</strong>
+                  </div>
+                )}
+                <div style={{ fontSize: "11.5px", color: "var(--text-muted)", marginTop: "6px", textAlign: "center" }}>
+                  हिंदी/अंग्रेज़ी — “पाँच हज़ार वापस मिला” भी चलेगा
+                </div>
+              </div>
+            ) : !isEditing && (
+              <div style={{ fontSize: "11.5px", color: "var(--text-muted)", textAlign: "center", marginBottom: "10px" }}>
+                (इस ब्राउज़र में वॉइस उपलब्ध नहीं — नीचे हाथ से भरें)
+              </div>
+            )}
 
             <div className="form-group">
               <label className="form-label">रकम (Amount ₹) *</label>
@@ -2856,14 +3036,22 @@ function HisabCardModal({ customer, profile, onClose }) {
 
   const principal = customer.current_balance || 0;
   const accrued = customer.live_accrued_interest || 0;
-  const total = customer.total_payable_now ?? principal + accrued;
   const settings = customer.interest_settings || {};
   const upiId = profile.upi_id || "";
   const hasRealUpi = !!upiId && upiId !== "user@upi" && upiId.includes("@");
   const todayLabel = new Date().toLocaleDateString("hi-IN", { day: "numeric", month: "long", year: "numeric" });
 
+  // Editable interest on the card: waiver hides/reduces interest on THIS card only.
+  // DB byaj chhoot save hoti hai sirf jab owner "Byaj chhoot lagu karein" dabaye.
+  const [waiverInput, setWaiverInput] = useState("0");
+  const [waiverSaved, setWaiverSaved] = useState(false);
+  const waiver = Math.min(accrued, Math.max(0, parseFloat(waiverInput) || 0));
+  const cardInterest = Math.max(0, accrued - waiver);
+  const cardTotal = Math.max(0, principal + cardInterest);
+  const waiverPct = accrued > 0 ? Math.round((waiver / accrued) * 100) : 0;
+
   const upiString = hasRealUpi
-    ? `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(profile.shop_name || "")}&am=${Math.max(0, total).toFixed(2)}&cu=INR&tn=${encodeURIComponent("Hisab: " + customer.name)}`
+    ? `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(profile.shop_name || "")}&am=${cardTotal.toFixed(2)}&cu=INR&tn=${encodeURIComponent("Hisab: " + customer.name)}`
     : upiId;
 
   // 1) Render QR into hidden box (offline qrcodejs library)
@@ -2881,10 +3069,9 @@ function HisabCardModal({ customer, profile, onClose }) {
         });
       }
     } catch (e) { /* QR library unavailable — card will show UPI text */ }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [upiString]);
 
-  // 2) Draw the card on canvas
+  // Draw the card on canvas (re-draws when edited interest changes)
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -3010,7 +3197,15 @@ function HisabCardModal({ customer, profile, onClose }) {
       ctx.fillStyle = "#1c0a0a";
       ctx.font = font(800, 32);
       ctx.fillText(RuralInterestEngine.formatINR(principal), W - 150, rowY[0]);
-      ctx.fillText(RuralInterestEngine.formatINR(accrued), W - 150, rowY[1]);
+      ctx.fillText(RuralInterestEngine.formatINR(cardInterest), W - 150, rowY[1]);
+
+      // Driven-out waiver note (only shows when owner reduced interest)
+      if (waiver > 0) {
+        ctx.font = font(700, 26);
+        ctx.fillStyle = "#b45309";
+        ctx.textAlign = "right";
+        ctx.fillText(`✓ ब्याज में छूट: −${RuralInterestEngine.formatINR(waiver)}`, W - 150, rowY[1] + 36);
+      }
 
       ctx.strokeStyle = "#f59e0b";
       ctx.lineWidth = 2;
@@ -3024,7 +3219,7 @@ function HisabCardModal({ customer, profile, onClose }) {
       ctx.fillText("कुल बकाया राशि", 150, 845);
       ctx.textAlign = "right";
       ctx.font = font(900, 44);
-      ctx.fillText(RuralInterestEngine.formatINR(total), W - 150, 850);
+      ctx.fillText(RuralInterestEngine.formatINR(cardTotal), W - 150, 850);
 
       // QR box
       const qrSize = 196;
@@ -3055,8 +3250,7 @@ function HisabCardModal({ customer, profile, onClose }) {
       ctx.fillText(`${todayLabel} • धन्यवाद!`, W / 2, qrY + qrSize + 128);
     })();
     return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [cardInterest, cardTotal]);
 
   function canvasToBlob(cb) {
     const canvas = canvasRef.current;
@@ -3084,7 +3278,7 @@ function HisabCardModal({ customer, profile, onClose }) {
     const file = new File([blob], `hisab-card-${customer.name || "customer"}.png`, { type: "image/png" });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
       try {
-        await navigator.share({ files: [file], title: "उधार खाता", text: `${profile.shop_name || ""} — ${customer.name}: ${RuralInterestEngine.formatINR(total)} बकाया` });
+        await navigator.share({ files: [file], title: "उधार खाता", text: `${profile.shop_name || ""} — ${customer.name}: ${RuralInterestEngine.formatINR(cardTotal)} बकाया` });
         return;
       } catch (e) { /* user cancelled */ return; }
     }
@@ -3102,6 +3296,83 @@ function HisabCardModal({ customer, profile, onClose }) {
         <div className="modal-body" style={{ textAlign: "center" }}>
           <div ref={qrBoxRef} style={{ position: "absolute", left: "-9999px", top: 0, width: 220, height: 220, overflow: "hidden" }} />
           <canvas ref={canvasRef} width="900" height="1320" className="hisab-card-canvas" />
+
+          {/* Editable interest (chhoot) — card-only preview, permanent only on save */}
+          <div style={{ background: "#fff7ed", border: "1.5px dashed #fdba74", borderRadius: "12px", padding: "14px", marginTop: "14px", textAlign: "left" }}>
+            <div style={{ fontWeight: 800, fontSize: "14.5px", color: "#9a3412", marginBottom: "6px" }}>
+              ✏️ ब्याज में बदलाव / छूट (सिर्फ़ इस कार्ड के लिए)
+            </div>
+            <div style={{ fontSize: "12.5px", color: "var(--text-muted)", marginBottom: "10px" }}>
+              मूलधन {RuralInterestEngine.formatINR(principal)} • पूरा ब्याज {RuralInterestEngine.formatINR(accrued)}
+              {accrued > 0 ? ` (₹${settings.monthly_rate_pct} सैकड़ा/माह)` : ""}
+            </div>
+
+            <div className="form-group" style={{ marginBottom: "10px" }}>
+              <label className="form-label">कितना ब्याज छूट दें? (₹)</label>
+              <input
+                type="number"
+                step="1"
+                min={0}
+                className="form-input"
+                style={{ fontSize: "18px", fontWeight: 800 }}
+                placeholder="0"
+                value={waiverInput}
+                onChange={(e) => {
+                  setWaiverInput(e.target.value);
+                  setWaiverSaved(false);
+                }}
+              />
+              {waiver > 0 && (
+                <small style={{ color: "#92400e", fontSize: "12px" }}>
+                  कार्ड पर ब्याज {RuralInterestEngine.formatINR(cardInterest)} दिखेगा (−{RuralInterestEngine.formatINR(waiver)}{waiverPct ? `, ${waiverPct}%` : ""} छूट) • कुल {RuralInterestEngine.formatINR(cardTotal)}
+                </small>
+              )}
+            </div>
+
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginBottom: "10px" }}>
+              <button type="button" className="btn-sm-view" style={{ padding: "8px 12px", background: "#fff", fontWeight: 700 }} onClick={() => { setWaiverInput("0"); setWaiverSaved(false); }}>
+                पूरा ब्याज दिखाएं
+              </button>
+              <button type="button" className="btn-sm-view" style={{ padding: "8px 12px", background: "#fff", fontWeight: 700 }} onClick={() => { setWaiverInput(String(accrued)); setWaiverSaved(false); }}>
+                ब्याज माफ़ करें (0)
+              </button>
+            </div>
+
+            {waiver > 0 ? (
+              waiverSaved ? (
+                <div style={{ background: "#dcfce7", border: "1px solid #86efac", borderRadius: "8px", padding: "10px 12px", fontSize: "13px", color: "#166534", fontWeight: 700 }}>
+                  ✅ ब्याज छूट खाते में दर्ज कर दी गई है। कार्ड पर वही राशि दिखेगी।
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="btn-delete-cust"
+                  style={{ width: "100%", padding: "11px", fontWeight: 700 }}
+                  onClick={async () => {
+                    const todayStr = new Date().toISOString().split("T")[0];
+                    await Storage.addTransaction({
+                      customer_id: customer.id,
+                      type: "DISCOUNT_WAIVED",
+                      amount: waiver,
+                      date: todayStr,
+                      item_details: "हिसाब कार्ड से ब्याज छूट (Waived on card)",
+                      payment_mode: "ADJUSTMENT"
+                    });
+                    setWaiverSaved(true);
+                    alert(`✅ खाते में ${RuralInterestEngine.formatINR(waiver)} ब्याज छूट दर्ज कर दी गई!\nअब कार्ड पर यही छूट दिखेगी।`);
+                    onClose();
+                  }}
+                >
+                  💾 ब्याज छूट खाते में दर्ज करें ({RuralInterestEngine.formatINR(waiver)})
+                </button>
+              )
+            ) : (
+              <small style={{ color: "var(--text-muted)", fontSize: "11.5px" }}>
+                केवल कार्ड पर छूट दिखानी है तो बस छूट भर दें और कार्ड डाउनलोड/शेयर करें — खाता नहीं बदलेगा।
+              </small>
+            )}
+          </div>
+
           {!hasRealUpi && (
             <div style={{ fontSize: "12.5px", color: "#92400e", background: "#fffbeb", border: "1px dashed #fcd34d", borderRadius: "8px", padding: "8px 10px", marginTop: "10px" }}>
               ⚠️ सही UPI QR के लिए Settings में अपना असली UPI ID सेट करें।
