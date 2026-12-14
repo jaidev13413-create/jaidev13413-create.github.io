@@ -225,6 +225,7 @@ function App() {
   const [showEditCustomerModal, setShowEditCustomerModal] = useState(false);
   const [showMonthlyInterestModal, setShowMonthlyInterestModal] = useState(false);
   const [showMonthlyRegisterModal, setShowMonthlyRegisterModal] = useState(false);
+  const [showVoiceEntryModal, setShowVoiceEntryModal] = useState(false);
   const [showHisabCardModal, setShowHisabCardModal] = useState(false);
   const [editingTx, setEditingTx] = useState(null);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
@@ -644,6 +645,13 @@ function App() {
           >
             📒 मंथली रजिस्टर
           </button>
+          <button
+            type="button"
+            className="quick-action-btn voice"
+            onClick={() => setShowVoiceEntryModal(true)}
+          >
+            🎙️ बोलकर लिखें
+          </button>
         </div>
       </section>
 
@@ -833,6 +841,17 @@ function App() {
         <MonthlyRegisterModal
           profile={profile}
           onClose={() => setShowMonthlyRegisterModal(false)}
+        />
+      )}
+
+      {showVoiceEntryModal && (
+        <VoiceEntryModal
+          customers={customers}
+          onClose={() => setShowVoiceEntryModal(false)}
+          onSaved={async () => {
+            setShowVoiceEntryModal(false);
+            await refreshDashboard();
+          }}
         />
       )}
 
@@ -3386,6 +3405,257 @@ function HisabCardModal({ customer, profile, onClose }) {
               📤 WhatsApp / Share
             </button>
           </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ==============================================================================
+// MODAL: VOICE ENTRY (bolkar lenden darj karna)
+// ==============================================================================
+function VoiceEntryModal({ customers, onClose, onSaved }) {
+  const SpeechRecognition = typeof window !== "undefined" ? window.SpeechRecognition || window.webkitSpeechRecognition : null;
+  const voiceSupported = !!SpeechRecognition;
+
+  const [search, setSearch] = useState("");
+  const [selectedId, setSelectedId] = useState("");
+  const [listening, setListening] = useState(false);
+  const [heardText, setHeardText] = useState("");
+  const [type, setType] = useState("CREDIT_GIVEN");
+  const [amount, setAmount] = useState("");
+  const [details, setDetails] = useState("");
+  const [saving, setSaving] = useState(false);
+  const recognitionRef = useRef(null);
+
+  const selectedCustomer = (customers || []).find((c) => c.id === selectedId) || null;
+
+  const matches = useMemo(() => {
+    const q = search.toLowerCase().trim();
+    const list = (customers || []).filter((c) =>
+      !q || c.name.toLowerCase().includes(q) || (c.phone || "").includes(q) || (c.village_address || "").toLowerCase().includes(q)
+    );
+    return list.slice(0, 6);
+  }, [customers, search]);
+
+  function applyHeardText(text) {
+    setHeardText(text);
+    const t = text.toLowerCase();
+    const gotWords = ["वापस", "wapas", "mila", "मिला", "jama", "जमा", "lautaya", "लौटाया", "chuka", "चुका", "भुगतान", "bhugtan"];
+    const gaveWords = ["diya", "दिया", "udhar", "उधार", "lent", "उधारा"];
+    if (gotWords.some((w) => t.includes(w))) setType("PAYMENT_RECEIVED");
+    else if (gaveWords.some((w) => t.includes(w))) setType("CREDIT_GIVEN");
+
+    const amt = parseHindiAmount(text);
+    if (amt) setAmount(String(amt));
+
+    const withoutAmount = text.replace(/\d[\d,]*/g, "").replace(/(रुपये|रुपए|रूपये|rupees?|₹)/gi, "").trim();
+    if (withoutAmount.length >= 2) setDetails(text);
+  }
+
+  function toggleListening() {
+    if (!voiceSupported) return;
+    if (listening) {
+      try { recognitionRef.current && recognitionRef.current.stop(); } catch (e) { /* ignore */ }
+      setListening(false);
+      return;
+    }
+    try {
+      const rec = new SpeechRecognition();
+      rec.lang = "hi-IN";
+      rec.interimResults = true;
+      rec.continuous = false;
+      rec.maxAlternatives = 1;
+      rec.onresult = (event) => {
+        let finalText = "";
+        let interimText = "";
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const r = event.results[i];
+          if (r.isFinal) finalText += r[0].transcript;
+          else interimText += r[0].transcript;
+        }
+        const text = (finalText || interimText).trim();
+        if (text) applyHeardText(text);
+        if (finalText) setListening(false);
+      };
+      rec.onerror = (event) => {
+        setListening(false);
+        if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+          alert("⚠️ माइक की अनुमति नहीं मिली।\nफ़ोन की Settings → Apps → माइक्रोफ़ोन → Allow करें।");
+        } else if (event.error === "no-speech") {
+          alert("🎙️ कुछ सुनाई नहीं दिया — फिर से बोलें।");
+        } else if (event.error === "network") {
+          alert("⚠️ वॉइस के लिए इंटरनेट चाहिए। नेटवर्क चालू करके फिर कोशिश करें।");
+        }
+      };
+      rec.onend = () => setListening(false);
+      rec.start();
+      recognitionRef.current = rec;
+      setListening(true);
+    } catch (e) {
+      setListening(false);
+      alert("⚠️ वॉइस शुरू नहीं हो सकी। नीचे हाथ से भरें।");
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      try { recognitionRef.current && recognitionRef.current.stop(); } catch (e) { /* ignore */ }
+    };
+  }, []);
+
+  async function handleSave() {
+    const num = parseFloat(amount);
+    if (!selectedCustomer) {
+      alert("पहले ग्राहक चुनें!");
+      return;
+    }
+    if (isNaN(num) || num <= 0) {
+      alert("कृपया सही रकम भरें या बोलें!");
+      return;
+    }
+    setSaving(true);
+    try {
+      await Storage.addTransaction({
+        customer_id: selectedCustomer.id,
+        type,
+        amount: num,
+        date: new Date().toISOString().split("T")[0],
+        due_date: type === "CREDIT_GIVEN" ? null : null,
+        item_details: details.trim() || (type === "CREDIT_GIVEN" ? "उधार दिया (वॉइस)" : "वापस मिला (वॉइस)"),
+        payment_mode: "CASH"
+      });
+      alert(`✅ ${selectedCustomer.name} के खाते में ${RuralInterestEngine.formatINR(num)} दर्ज हो गया!`);
+      onSaved();
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="modal-backdrop open" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal-sheet" style={{ maxWidth: "520px" }}>
+        <div className="modal-header">
+          <div className="modal-title">🎙️ बोलकर लेन-देन लिखें</div>
+          <button className="btn-close-modal" onClick={onClose}>✕</button>
+        </div>
+        <div className="modal-body">
+          {/* Step 1: customer */}
+          <div className="form-group">
+            <label className="form-label">1️⃣ ग्राहक चुनें *</label>
+            {selectedCustomer ? (
+              <div style={{ display: "flex", alignItems: "center", gap: "10px", background: "#fff7ed", border: "1.5px solid #fdba74", borderRadius: "10px", padding: "10px 12px" }}>
+                <div className="cust-avatar" style={{ width: 36, height: 36, flex: "0 0 36px", fontSize: 14, ...(selectedCustomer.photo ? {} : getAvatarStyle(selectedCustomer.name)) }}>
+                  {selectedCustomer.photo ? <img src={selectedCustomer.photo} alt={selectedCustomer.name} /> : selectedCustomer.name.substring(0, 1)}
+                </div>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontWeight: 800, fontSize: "14.5px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{selectedCustomer.name}</div>
+                  <div style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>📞 {selectedCustomer.phone} • बाकी {RuralInterestEngine.formatINR(selectedCustomer.current_balance)}</div>
+                </div>
+                <button type="button" className="btn-sm-view" style={{ padding: "6px 10px", fontSize: "12px" }} onClick={() => setSelectedId("")}>
+                  बदलें
+                </button>
+              </div>
+            ) : (
+              <>
+                <input
+                  type="text"
+                  className="form-input"
+                  placeholder="नाम, फोन या गाँव खोजें..."
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+                <div style={{ display: "flex", flexDirection: "column", gap: "6px", marginTop: "8px", maxHeight: "220px", overflowY: "auto" }}>
+                  {matches.length === 0 ? (
+                    <div style={{ textAlign: "center", color: "var(--text-muted)", fontSize: "13px", padding: "10px" }}>
+                      कोई ग्राहक नहीं मिला।
+                    </div>
+                  ) : (
+                    matches.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        className="voice-cust-option"
+                        onClick={() => { setSelectedId(c.id); setSearch(""); }}
+                      >
+                        <span className="cust-avatar" style={{ width: 32, height: 32, flex: "0 0 32px", fontSize: 13, borderRadius: 10, ...(c.photo ? {} : getAvatarStyle(c.name)) }}>
+                          {c.photo ? <img src={c.photo} alt={c.name} /> : c.name.substring(0, 1)}
+                        </span>
+                        <span style={{ flex: 1, minWidth: 0, textAlign: "left" }}>
+                          <span style={{ display: "block", fontWeight: 700, fontSize: "13.5px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{c.name}</span>
+                          <span style={{ display: "block", fontSize: "11px", color: "var(--text-muted)" }}>{c.phone} • {RuralInterestEngine.formatINR(c.current_balance)}</span>
+                        </span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* Step 2: voice */}
+          <div style={{ background: listening ? "#fff1f2" : "#fff7ed", border: `1.5px dashed ${listening ? "#fda4af" : "#fdba74"}`, borderRadius: "10px", padding: "12px", marginBottom: "14px" }}>
+            <div style={{ fontWeight: 800, fontSize: "14px", color: "#9a3412", marginBottom: "8px" }}>2️⃣ बोलें</div>
+            {voiceSupported ? (
+              <button
+                type="button"
+                className={`voice-mic-btn ${listening ? "listening" : ""}`}
+                onClick={toggleListening}
+              >
+                {listening ? "🔴 सुन रहा है… बोलें (रोकने के लिए दबाएं)" : "🎙️ दबाकर बोलें"}
+              </button>
+            ) : (
+              <div style={{ fontSize: "12.5px", color: "var(--text-muted)" }}>
+                इस ब्राउज़र में वॉइस उपलब्ध नहीं — नीचे हाथ से भरें।
+              </div>
+            )}
+            {heardText && (
+              <div style={{ fontSize: "12.5px", color: "var(--text-muted)", marginTop: "8px" }}>
+                सुना: <strong style={{ color: "var(--primary)" }}>{heardText}</strong>
+              </div>
+            )}
+            <div style={{ fontSize: "11.5px", color: "var(--text-muted)", marginTop: "6px" }}>
+              जैसे: “दो हज़ार रुपये उधार दिया” या “पाँच सौ वापस मिला”
+            </div>
+          </div>
+
+          {/* Step 3: preview + save */}
+          <div className="form-group">
+            <label className="form-label">3️⃣ जाँचें और दर्ज करें</label>
+            <div className="tx-type-toggle" style={{ marginBottom: "10px" }}>
+              <button type="button" className={`tx-type-btn gave ${type === "CREDIT_GIVEN" ? "selected" : ""}`} onClick={() => setType("CREDIT_GIVEN")}>
+                🔴 उधार दिया
+              </button>
+              <button type="button" className={`tx-type-btn got ${type === "PAYMENT_RECEIVED" ? "selected" : ""}`} onClick={() => setType("PAYMENT_RECEIVED")}>
+                🟢 वापस मिला
+              </button>
+            </div>
+            <input
+              type="number"
+              className="form-input"
+              style={{ fontSize: "20px", fontWeight: 800, marginBottom: "8px" }}
+              placeholder="रकम ₹"
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+            />
+            <input
+              type="text"
+              className="form-input"
+              placeholder="विवरण / कारण (वैकल्पिक)"
+              value={details}
+              onChange={(e) => setDetails(e.target.value)}
+            />
+          </div>
+
+          <button
+            type="button"
+            className="btn-primary-action"
+            style={{ background: type === "CREDIT_GIVEN" ? "var(--gave-red)" : "var(--got-green)", opacity: saving ? 0.6 : 1 }}
+            disabled={saving}
+            onClick={handleSave}
+          >
+            {saving ? "दर्ज हो रहा है…" : "💾 खाते में दर्ज करें"}
+          </button>
         </div>
       </div>
     </div>
